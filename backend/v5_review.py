@@ -86,7 +86,7 @@ def project(value, shape, errors, path=""):
         return result
     if not isinstance(value, str):
         errors.append(path + " 未取得文本")
-        if path.endswith(("/记录组", "/报告组", "/项目ID", "/页ID")):
+        if path.endswith(("/记录组", "/报告组", "/项目ID", "/页ID", "/引用ID")):
             return ""
         return str(value) if type(value) in (float, int) else ""
     return value
@@ -480,6 +480,7 @@ async def review(result, client, save, write):
 
     async def pipeline():
         nonlocal frame, records, batches, docs
+        from . import c1_frame
         frame = await ask(2, "框架", {}, labels)
         plan = audit["modelRouting"]
         pages = {
@@ -489,6 +490,9 @@ async def review(result, client, save, write):
             for p in r.get("images", [])
             if p in labels
         }
+        frame, gaps = c1_frame.normalize(frame, allowed_pages=pages)
+        for gap in gaps:
+            fault(2, "框架", gap, 1)
         audit["页角色"], docs, batches = model_dispatch.assemble(
             frame, plan, {p: labels[p] for p in labels if p in pages}
         )

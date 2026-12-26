@@ -130,7 +130,7 @@ def group_labels(audit, profiles, scope):
 
 def project(job, view):
     audit = (job.result or {}).get("professionalReview") or {}
-    current = audit.get("回执协议版本") == "V5.1.10-B"
+    current = audit.get("回执协议版本") in ("V5.1.10-B", "V5.1.10-C1.1")
     docs = [dict(name=d["name"], pages=d["pages"], selected=d["selected"]) for d in view["documents"]]
     scope = set(view["scope"])
     labels = group_labels(audit, view["reports"], scope) if current else {}

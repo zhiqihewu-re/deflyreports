@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-REVISION = "V5.1.10-B"
+REVISION = "V5.1.10-C1.1"
 PROMPTS = json.loads(Path(__file__).with_name("v51_prompts.json").read_bytes())
 REPORT_HEADER = ("工程名称", "委托单位")
 APPLICABILITY_FIELD = "正确适用规范"
@@ -34,9 +34,9 @@ EXAMPLES = {
             }
         ],
         "规范信息": {
-            "试验日期": [{"日期原文": "", "起止日期原文": "", "适用范围": "", "来源页": ""}],
+            "试验日期": [{"日期原文": "", "原栏目": "", "适用层级": "", "适用对象原文": "", "来源页": ""}],
             "规范号": [{
-                "规范编号": "", "题名": "", "引用原文": "", "用途": "",
+                "引用ID": "", "规范编号": "", "题名": "", "引用原文": "", "用途": [""],
                 "栏位": "", "适用范围": "", "来源页": [""],
             }],
         },
@@ -49,7 +49,7 @@ EXAMPLES = {
                 "等级": "",
                 **dict.fromkeys(REPORT_HEADER, ""),
                 "其他重要信息": {},
-                "判定依据": [""],
+                "判定依据引用ID": [""],
                 "检测项目": [
                     {
                         "项目名称": "",
@@ -78,6 +78,7 @@ EXAMPLES = {
                     {
                         "报告组": "",
                         "用途": "",
+                        "关联范围": "",
                         "相关项目ID": [""],
                         "说明": "",
                         "依据页": [""],
@@ -92,7 +93,7 @@ EXAMPLES = {
                         "项目名称": "",
                         "项目ID": "",
                         "试验方法": "",
-                        "引用规范": [""],
+                        "规范引用ID": [""],
                         "相关参数及条件": {},
                     }
                 ],
@@ -195,7 +196,15 @@ def parameters(stage):
         facts = shape["properties"]["逐项审查"]["items"]["properties"]["明确不符合事实"]
         facts["items"]["properties"]["值来源"]["enum"] = ["报告原值", "记录原值", "复算值"]
     if role == "框架":
-        # Only order the outgoing schema. Keep EXAMPLES and project unchanged.
+        info = shape["properties"]["规范信息"]["properties"]
+        info["规范号"]["items"]["properties"]["用途"]["items"]["enum"] = [
+            "方法", "判定", "检测依据用途未明", "其他", "未确认"
+        ]
+        info["试验日期"]["items"]["properties"]["适用层级"]["enum"] = [
+            "整份文书", "特定对象", "未确认"
+        ]
+        relation = shape["properties"]["记录试验参数"]["items"]["properties"]["报告关系"]
+        relation["items"]["properties"]["关联范围"]["enum"] = ["全组", "部分", "未确认"]
         for field, keys in (
             ("文书身份", ("页ID", "文书类型", "文书名称", "文书编号", "关联页", "报告组", "记录组")),
             ("记录试验参数", ("记录文书", "所属页", "样品名称", "试验项目", "记录组", "报告关系", "未确认说明")),

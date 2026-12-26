@@ -39,8 +39,8 @@ def fixture():
         frame["报告总结论"].append(dict(item("框架","报告总结论"), 报告组=r, 样品名称="试样",
             原件位置=b, 报告总结论原文="全部合格"))
         frame["记录试验参数"].append(dict(item("框架","记录试验参数"), 记录组=t, 所属页=[a],
-            试验项目=[dict(项目ID="P",项目名称="水分",试验方法="",引用规范=[],相关参数及条件={})],
-            报告关系=[dict(报告组=r,用途="直接记录",相关项目ID=[],说明="",依据页=[a,b])]))
+            试验项目=[dict(项目ID="P",项目名称="水分",试验方法="",规范引用ID=[],相关参数及条件={})],
+            报告关系=[dict(报告组=r,用途="直接记录",关联范围="全组",相关项目ID=[],说明="",依据页=[a,b])]))
     return frame
 
 
@@ -103,6 +103,8 @@ class TestB(unittest.TestCase):
         blocks=re.findall(r"~~~text\n(.*?)\n~~~",doc.split("## F ｜")[0],re.S)
         s,t=re.search("D5 首句相应改为“([^”]+)”并约定“([^”]+)”",doc).groups()
         blocks[4]=s+t+blocks[4].partition("。")[2]
+        current=(Path(__file__).resolve().parents[1]/"docs"/"C1.1-通用与前置.md").read_text()
+        blocks[:2]=re.findall(r"~~~text\n(.*?)\n~~~",current,re.S)
         self.assertEqual(len(blocks),6)
         stages=studio.initial()
         for role,prompt in zip(roles,blocks):
@@ -143,13 +145,14 @@ class TestB(unittest.TestCase):
     def test_bad_relation(self):
         c=Mock()
         for r in c.frame["记录试验参数"]:
+            r["报告关系"][0]["关联范围"]="部分"
             r["报告关系"][0]["相关项目ID"]=["bad"]
         c.frame["记录试验参数"][1]["报告关系"][0]["相关项目ID"].append("P")
         a,f=simulate(c)
         self.assertFalse(c.wire["核心",1]["核算结果"])
         self.assertTrue(c.wire["核心",2]["核算结果"])
         self.assertEqual(len(f),8)
-        self.assertTrue(a["modelRouting"]["notes"])
+        self.assertTrue(a["modelRouting"]["notes"] or a["sections"][1]["gaps"])
 
     def test_assembly_failure(self):
         for target, name in [(rev.sources,"search_items"),(rev.model_dispatch,"payload"),(rev,"record_result")]:
