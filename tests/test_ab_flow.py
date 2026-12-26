@@ -34,13 +34,13 @@ def fixture():
         a, b, t, r = f"{i}.1", f"{i}.2", f"T{i}", f"R{i}"
         for page, kind in [(a, "试验记录表"), (b, "检测报告")]:
             frame["文书身份"].append(dict(item("框架","文书身份"), 页ID=page,
-                文书类型=kind, 记录组=t if page==a else "", 报告组=r if page==b else ""))
+                文书类型=kind, 审查归属=[dict(角色="记录",组号=t) if page==a else dict(角色="报告",组号=r)]))
         frame["报告核心数据"].append(dict(item("框架","报告核心数据"), 报告组=r, 样品名称="试样"))
         frame["报告总结论"].append(dict(item("框架","报告总结论"), 报告组=r, 样品名称="试样",
             原件位置=b, 报告总结论原文="全部合格"))
         frame["记录试验参数"].append(dict(item("框架","记录试验参数"), 记录组=t, 所属页=[a],
             试验项目=[dict(项目ID="P",项目名称="水分",试验方法="",规范引用ID=[],相关参数及条件={})],
-            报告关系=[dict(报告组=r,用途="直接记录",关联范围="全组",相关项目ID=[],说明="",依据页=[a,b])]))
+            报告关系=[dict(报告组=r,用途="直接记录",适用项目=["全组"],说明="",依据页=[a,b])]))
     return frame
 
 
@@ -68,14 +68,14 @@ class Mock:
         if role=="框架":
             ans=self.frame
         if role=="通用":
-            ans["问题"]=[dict(问题项="日期",问题说明="日期倒置。",原件位置=["1.2"]),
-                         dict(问题项="跨卷",问题说明="两份编号相同。",原件位置=["1.2","2.2"])]
+            ans["问题"]=[dict(问题项="日期",问题说明="日期倒置。",关联报告页=["1.2"],原件位置=["1.2"]),
+                         dict(问题项="跨卷",问题说明="两份编号相同。",关联报告页=[],原件位置=["1.2","2.2"])]
         if role=="技术":
             ans["过程审查"]["问题"]=[dict(项目ID="",问题描述="原值2与3均值应为2.5，填3。",
                 依据="依据专业推理",原件位置=list(labels))]
             ans["核算结果"]=[dict(item(role,"核算结果"),项目ID="P",试验项目="水分",记录表原值="3%",复算结果="2.5%",原件位置=next(iter(labels)))]
         if role=="核心":
-            ans["问题"]=[dict(检测项目="强度",问题描述="实测4低于5却判合格。",依据="依据专业推理",原件位置=list(labels))]
+            ans["问题"]=[dict(检测项目="强度",子项名称="",问题描述="实测4低于5却判合格。",依据="依据专业推理",原件位置=list(labels))]
             ans["逐项审查"]=[dict(item(role,"逐项审查"),检测项目="水分",报告实测值="3%",明确不符合事实=[
                 dict(样品="试样",批次="",条件="",值="3",单位="%",值来源="报告原值",位置=next(iter(labels)),
                      适用要求="≤2%",依据来源="报告自身",原单项判定="不合格")])]
@@ -99,12 +99,8 @@ def simulate(c, resolve=None, retrieve=None):
 class TestB(unittest.TestCase):
     def test_wire(self):
         roles=["框架","通用","技术","核心","结论","分级"]
-        doc=next((Path(__file__).resolve().parents[1]/"docs").glob("*V5.1.10*六份*")).read_text()
-        blocks=re.findall(r"~~~text\n(.*?)\n~~~",doc.split("## F ｜")[0],re.S)
-        s,t=re.search("D5 首句相应改为“([^”]+)”并约定“([^”]+)”",doc).groups()
-        blocks[4]=s+t+blocks[4].partition("。")[2]
-        current=(Path(__file__).resolve().parents[1]/"docs"/"C1.1-通用与前置.md").read_text()
-        blocks[:2]=re.findall(r"~~~text\n(.*?)\n~~~",current,re.S)
+        current=(Path(__file__).resolve().parents[1]/"docs"/"C2-六份提示词.md").read_text()
+        blocks=re.findall(r"~~~text\n(.*?)\n~~~",current,re.S)
         self.assertEqual(len(blocks),6)
         stages=studio.initial()
         for role,prompt in zip(roles,blocks):
@@ -114,8 +110,8 @@ class TestB(unittest.TestCase):
             if role=="框架":
                 fields=body["response_format"]["json_schema"]["schema"]["properties"]
                 rel=fields["记录试验参数"]["items"]["properties"]["报告关系"]["items"]["properties"]
-                self.assertEqual(rel["用途"]["enum"],["直接记录","支撑记录"])
-                self.assertEqual(rel["关联范围"]["enum"],["全组","部分","未确认"])
+                self.assertEqual(rel["用途"]["enum"],["直接记录","支撑记录","未确认"])
+                self.assertIn("适用项目",rel)
             self.assertEqual(msg,[dict(role="system",content=prompt),dict(role="user",content=[])])
             if role in ("结论","分级"):
                 with self.assertRaises(ValueError):
@@ -151,9 +147,8 @@ class TestB(unittest.TestCase):
     def test_bad_relation(self):
         c=Mock()
         for r in c.frame["记录试验参数"]:
-            r["报告关系"][0]["关联范围"]="部分"
-            r["报告关系"][0]["相关项目ID"]=["bad"]
-        c.frame["记录试验参数"][1]["报告关系"][0]["相关项目ID"].append("P")
+            r["报告关系"][0]["适用项目"]=["bad"]
+        c.frame["记录试验参数"][1]["报告关系"][0]["适用项目"].append("P")
         a,f=simulate(c)
         self.assertFalse(c.wire["核心",1]["核算结果"])
         self.assertTrue(c.wire["核心",2]["核算结果"])
@@ -196,7 +191,7 @@ class TestB(unittest.TestCase):
         self.assertEqual(list(c.wire),[("通用",1),("分级",1)])
         for name in ("记录组","报告组"):
             c=Mock()
-            c.frame["文书身份"]=[x for x in c.frame["文书身份"] if x[name]]
+            c.frame["文书身份"]=[x for x in c.frame["文书身份"] if x["审查归属"][0]["角色"]==name[:-1]]
             if name=="报告组":
                 c.frame["记录试验参数"]=[]
             else:
@@ -226,7 +221,7 @@ class TestB(unittest.TestCase):
         c.frame["报告核心数据"][1]["样品名称"]="其他样品"
         a,f=simulate(c,lambda *_:([],[],[]),lambda *_:([],[],[]))
         self.assertEqual(c.wire["结论",1]["报告总结论"]["报告总结论原文"],"")
-        self.assertEqual(c.wire["结论",2]["明确不符合事实"],[])
+        self.assertEqual(len(c.wire["结论",2]["明确不符合事实"]),1)
 
     def test_missing_page(self):
         c=Mock()
@@ -238,12 +233,12 @@ class TestB(unittest.TestCase):
         self.assertIn(("核心",1), c.wire)
         self.assertIn(("技术",1), c.wire)
 
-    def test_resolved_program_issue_only_reaches_one_report(self):
+    def test_program_check_never_creates_issue(self):
         c=Mock()
         simulate(c,lambda *_:([],[dict(问题描述="试验时尚未实施",原件位置=["2.2"])],[]))
         for i in (1,2):
             matches=[x for x in c.wire["结论",i]["已发现问题"] if x["问题描述"]=="试验时尚未实施"]
-            self.assertEqual(len(matches),i-1)
+            self.assertEqual(len(matches),0)
 
     def test_timeout_cannot_change_sent_data(self):
         def partial():

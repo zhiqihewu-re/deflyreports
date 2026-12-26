@@ -58,12 +58,10 @@ class TestVersions(unittest.TestCase):
     def test_boundaries_and_original_quote(self):
         row, issues, _ = self.check(citation(NEW))
         self.assertEqual(row["检索适用规范号"], OLD)
-        self.assertIn("2026-06-01", issues[0]["问题描述"])
-        self.assertIn("2026-05-20", issues[0]["问题描述"])
-        self.assertTrue(issues[0]["问题描述"].endswith("。"))
+        self.assertFalse(issues)
         row, issues, _ = self.check(citation(OLD), "2026-06-01")
         self.assertEqual(row["检索适用规范号"], NEW)
-        self.assertIn("已被替代", issues[0]["问题描述"])
+        self.assertFalse(issues)
         self.assertFalse(self.check(dict(citation(NEW), 引用原文="无法识别"))[1])
         self.assertFalse(self.check(citation(NEW), "2026-05-31至2026-06-01")[0]["检索适用规范号"])
 
@@ -81,7 +79,7 @@ class TestVersions(unittest.TestCase):
         row, issues, _ = self.check(citation("JGJ777-2026"))
         self.assertEqual(row["检索适用规范号"], OLD)
         self.assertEqual(row["候选来源"], "明确替代关系")
-        self.assertTrue(issues)
+        self.assertFalse(issues)
 
     def test_title_conflict_with_real_code_and_quote_verification(self):
         row, issues, _ = self.check(citation("GB900-2026"))
@@ -91,7 +89,7 @@ class TestVersions(unittest.TestCase):
         self.assertEqual(row["候选来源"], "完整题名与试验日期")
         original = [{"所属页": ["1.1"], "试验项目": [{"引用规范": ["GB900-2026"]}]}]
         copy = sources.search_items(original, "A", [row], ["1.1"], BATCHES)
-        self.assertEqual(copy[0]["试验项目"][0]["引用规范"], [OLD])
+        self.assertEqual(copy[0]["试验项目"][0]["引用规范"], [OLD, "GB900-2026"])
         self.assertEqual(original[0]["试验项目"][0]["引用规范"], ["GB900-2026"])
         quote = "本方法适用于合成材料强度"
         reply = dict(规范编号=OLD, 适用范围="强度", 出处="条文1", 原文引文=quote)
@@ -117,7 +115,7 @@ class TestVersions(unittest.TestCase):
             self.assertFalse(issues)
             self.assertTrue(gaps)
             report = [dict(判定依据=["GB900-2026"])]
-            self.assertFalse(sources.search_items(report, "B", [row], ["1.1"], BATCHES)[0]["判定依据"])
+            self.assertEqual(sources.search_items(report, "B", [row], ["1.1"], BATCHES)[0]["判定依据"], ["GB900-2026"])
 
     def test_dates_do_not_leak(self):
         samples = [day("2026-04-01", page="1.2"), day("2026-04-01", "全组", "2.1")]
@@ -141,7 +139,7 @@ class TestVersions(unittest.TestCase):
         materials = [dict(标准号=OLD, 原文片段=[dict(出处="第一条", 原文=quote)])]
         self.assertFalse(sources.confirmed_applicability([reply], materials, rows, ["1.1"]))
         report = [dict(判定依据=["GB100"])]
-        self.assertFalse(sources.search_items(report, "B", rows, ["1.1"], BATCHES)[0]["判定依据"])
+        self.assertCountEqual(sources.search_items(report, "B", rows, ["1.1"], BATCHES)[0]["判定依据"], [OLD, NEW])
 
     def test_quota_and_failure(self):
         refs = [citation(f"GB{n}-2008") for n in range(210, 217)]

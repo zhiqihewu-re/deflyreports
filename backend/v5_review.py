@@ -46,7 +46,20 @@ def propagate(exc):
         raise exc
 
 
+LEGACY_FIELDS = {
+    "审查归属": ("报告组", "记录组"),
+    "适用项目": ("相关项目ID", "关联范围"),
+    "结果条件": ("试件", "龄期", "测次", "条件"),
+    "规范引用ID": ("引用规范",),
+    "判定依据引用ID": ("判定依据",),
+    "关联报告页": (),
+}
+
+
 def project(value, shape, errors, path=""):
+    if path.endswith("/问题") and isinstance(shape, list) and isinstance(value, (str, dict)):
+        errors.append(path + " 未取得列表，按单条保留")
+        value = [value]
     if isinstance(shape, list):
         if isinstance(value, list):
             items = []
@@ -55,7 +68,10 @@ def project(value, shape, errors, path=""):
                     items.append(project(x, shape[0], errors, path))
                 else:
                     errors.append(path + " 条目格式异常")
-                    if path.endswith("/相关项目ID"):
+                    if path.endswith("/问题"):
+                        import json
+                        items.append({"问题描述": x if isinstance(x, str) else json.dumps(x, ensure_ascii=False)})
+                    elif path.endswith(("/适用项目", "/关联报告页", "/相关项目ID")):
                         # Invalid subset must never expand to the whole group.
                         items.append("")
             return items
@@ -71,6 +87,21 @@ def project(value, shape, errors, path=""):
             if any(not isinstance(v, str) for v in value.values()):
                 errors.append(path + " 扩展条件格式异常")
             return {k: v for k, v in value.items() if isinstance(v, str)}
+        # Retain existing addresses on older receipts without inventing new ones.
+        for key, old in LEGACY_FIELDS.items():
+            if key in shape and key not in value and (key == "结果条件" or not old or any(k in value for k in old)):
+                shape = dict(shape)
+                del shape[key]
+                for k in old:
+                    if k in value:
+                        shape[k] = [""] if k in ("引用规范", "判定依据", "相关项目ID") else ""
+        if path == "/规范信息/规范号" and "引用ID" not in value and not isinstance(value.get("用途"), list):
+            shape = {k: ("" if k == "用途" else field) for k, field in shape.items()
+                     if k in value and k != "引用ID"}
+            shape.setdefault("来源页", [""])
+            shape.setdefault("规范编号", "")
+        if path == "/规范信息/试验日期" and "适用层级" not in value:
+            shape = {k: "" for k in ("日期原文", "起止日期原文", "来源页", "适用范围") if k in value}
         if set(value) - set(shape):
             errors.append(path + " 存在额外字段")
         result = {}
@@ -86,7 +117,7 @@ def project(value, shape, errors, path=""):
         return result
     if not isinstance(value, str):
         errors.append(path + " 未取得文本")
-        if path.endswith(("/记录组", "/报告组", "/项目ID", "/页ID", "/引用ID")):
+        if path.endswith(("/记录组", "/报告组", "/项目ID", "/页ID", "/引用ID", "/组号")):
             return ""
         return str(value) if type(value) in (float, int) else ""
     return value
@@ -96,7 +127,7 @@ def references(position, labels):
     return list(
         dict.fromkeys(
             k
-            for k in re.findall(r"(?<![\d.])\d+\.\d+(?![\d.])", str(position))
+            for k in re.findall(r"(?:页\s*(?:ID)?\s*[:：]?\s*|(?:^|[、，,；;])\s*)(\d+\.\d+)(?=$|[、，,；;\s页：:（(])", str(position))
             if k in labels
         )
     )
@@ -139,6 +170,7 @@ async def review(result, client, save, write):
         settlementStatus="进行中",
         generalOnly=only,
         sectionOutputs={},
+        modelCitations=[],
         modelRouting=model_dispatch.ledger(),
         summary="审查中",
         未取到页=[],
@@ -150,7 +182,13 @@ async def review(result, client, save, write):
         audit["errors"].append(dict(stage=role, batch=batch, message=message))
         if n and role != "规范原文":
             sections[n - 1]["gaps"].append(message)
-        write(role, message, batch=batch)
+        try:
+            write(role, message, batch=batch)
+        except Exception as exc:
+            propagate(exc)
+            audit.setdefault("deliveryWarnings", []).append(
+                dict(状态="诊断事件未写入", 阶段=role, 组=batch, 原因=type(exc).__name__)
+            )
 
     for description in estimate.get("unreadable", []):
         key, _, status = description.partition(" ")
@@ -163,20 +201,20 @@ async def review(result, client, save, write):
         fault(1, "通用", description)
 
     origins = {}
-    project_ids = {}
-    targets = {}
+    issue_targets = {}
 
     def publish(n, items, group=(), category="", batch=None):
         section = sections[n - 1]
-        for item in items:
-            title = item.get("问题项") or item.get("问题描述") or item.get("问题说明")
-            if not title or not title.strip():
-                fault(n, section["section"], "问题条目缺少可读内容")
-                continue
-            detail = item.get("问题说明") or title
+        for ordinal, item in enumerate(items, 1):
+            title = item.get("问题项") or item.get("问题描述") or ""
+            detail = item.get("问题说明") or item.get("问题描述") or ""
+            if not title.strip() and not detail.strip():
+                fault(n, section["section"], f"{category}问题第{ordinal}项缺少正文，保留原字段", batch or 1)
+                if not any(item.values()):
+                    continue
             pos = item.get("原件位置", "")
             location = "、".join(pos) if isinstance(pos, list) else pos
-            refs = references(location, group or labels) or list(group)
+            refs = references(location, labels)
             section["count"] += 1
             cards.append(
                 dict(
@@ -186,7 +224,8 @@ async def review(result, client, save, write):
                     title=title,
                     detail=detail,
                     actual=detail,
-                    location=location or "、".join(refs),
+                    location=location,
+                    sourceBatch=batch or 1, sourceOrdinal=ordinal,
                     refs=refs,
                     basis=item.get("依据", ""),
                     category=category,
@@ -197,38 +236,8 @@ async def review(result, client, save, write):
                 )
             )
 
-            if n in (1, 2):
-                origins[cards[-1]["opinionId"]] = (n, None)
-            if batch is not None:
-                if any(
-                    model_dispatch.outside(ref, set(group))
-                    for ref in (pos if isinstance(pos, list) else [pos])
-                ):
-                    model_dispatch.missing(
-                        audit["modelRouting"],
-                        5,
-                        cards[-1]["opinionId"],
-                        "问题来源超出输入范围，未转交结论",
-                    )
-                else:
-                    address = (batch, item.get("项目ID", ""))
-                    if (
-                        n == 3
-                        and address[1].strip()
-                        and batch in project_ids
-                        and address[1] not in project_ids[batch]
-                    ):
-                        model_dispatch.missing(
-                            audit["modelRouting"],
-                            5,
-                            cards[-1]["opinionId"],
-                            f"记录组 {batch} 问题项目ID缺失、重复或无效，保留在技术审查，未转交结论",
-                        )
-                    else:
-                        origins[cards[-1]["opinionId"]] = (
-                            n,
-                            address if n == 3 else batch,
-                        )
+            address = (batch, item.get("项目ID", "")) if n == 3 else batch
+            origins[cards[-1]["opinionId"]] = (n, address)
 
     async def isolated(n, role, batch, task):
         try:
@@ -266,14 +275,21 @@ async def review(result, client, save, write):
                     and state.get("state") != "超时"
                 ):
                     errors.append("未取得用量，保留预留")
+                if state.get("receiptStorageFailed"):
+                    errors.append("回执或附加记录保存异常")
                 for k in state.get("missingImages", []):
                     audit["未取到页"].append(
                         dict(页=k, 来源=labels[k], 状态="转图失败", 阶段=role)
                     )
                     errors.append(k + " 转图失败")
+                if state.get("unexpectedRoot"):
+                    errors.append("回执根结构异常，见原答记录")
+                if state.get("nonTextContent") or state.get("extraChoices"):
+                    errors.append("存在附加或非文本回执，见原答记录")
                 if state.get("receiptDuplicateConflicts"):
                     errors.append("回执字段冲突")
         if not isinstance(answer, dict):
+            audit.setdefault("unexpectedReplies", {})[f"{role}-{batch}"] = answer
             errors.append("回执根结构异常")
             answer = {}
         audit["sectionOutputs"][f"{role}-{batch}"] = answer
@@ -284,8 +300,7 @@ async def review(result, client, save, write):
                 if k in EXAMPLES[role] and isinstance(v, str) and v.strip()
             }
             if len(clean) != 1 or len(answer) != 1:
-                errors.append("未取得唯一结论字段")
-                clean = {}
+                errors.append("未取得唯一结论字段，保留原答")
         else:
             clean = project(answer, EXAMPLES[role], errors)
         for msg in dict.fromkeys(errors):
@@ -330,7 +345,6 @@ async def review(result, client, save, write):
         audit["standardRows"] = rows
         for msg in gaps:
             fault(2, "规范号", msg)
-        publish(2, issues)
         finish(
             2,
             bool(
@@ -340,6 +354,10 @@ async def review(result, client, save, write):
         )
 
     def save_applicable(reply, material, pages, purpose, group):
+        audit["modelCitations"].extend(
+            dict(row, 用途=purpose, 组=group, 来源页=pages)
+            for row in reply[APPLICABILITY_FIELD]
+        )
         try:
             confirmed = sources.confirmed_applicability(
                 reply[APPLICABILITY_FIELD], material, audit["standardRows"], pages
@@ -437,7 +455,7 @@ async def review(result, client, save, write):
             row["记录组"] = origin[1][0]
             if card["category"]:
                 row["审查类别"] = card["category"]
-        for key in ("项目ID", "检测项目", "依据", "原件位置"):
+        for key in ("项目ID", "检测项目", "子项名称", "问题项", "问题说明", "依据", "原件位置"):
             value = raw.get(key)
             values = value if isinstance(value, list) else [value]
             if any(isinstance(v, str) and v.strip() for v in values):
@@ -445,36 +463,31 @@ async def review(result, client, save, write):
         return row
 
     async def conclusion(i, d, summary):
-        linked = {(4, d["batch"]), *((3, key) for key in d["issueKeys"])}
-        for idx, _, _ in d["routes"]:
-            if records[idx - 1] and all(targets.get(p) == {d["batch"]} for p in records[idx - 1]):
-                linked.add((3, (idx, "")))
-        linked.update(((1, d["batch"]), (2, d["batch"])))
-        prior = [
-            conclusion_issue(c, origins[c["opinionId"]])
-            for c in cards
-            if origins.get(c["opinionId"]) in linked
-        ]
-        payload = {k: v for k, v in summary.items() if k != "原件位置"}
+        prior = [conclusion_issue(c, origins[c["opinionId"]]) for c in cards
+                 if d["batch"] in issue_targets.get(c["opinionId"], ())]
+        payload = summary[0] if len(summary) == 1 else summary
         answer = await ask(
             5, "结论", dict(报告总结论=payload, 已发现问题=prior, 明确不符合事实=d.get("facts", [])), batch=i
         )
-        if answer:
-            key, value = next(iter(answer.items()))
+        source = summary[0] if len(summary) == 1 else {
+            k: "、".join(dict.fromkeys(x[k] for x in summary if x[k]))
+            for k in ("报告编号", "样品名称", "原件位置")
+        }
+        for key, value in answer.items():
             audit["conclusions"].append(
                 dict(
-                    报告编号=summary["报告编号"],
-                    样品名称=summary["样品名称"],
-                    报告总结论原文=summary["报告总结论原文"],
-                    结论附注及限定条件=summary["结论附注及限定条件"],
+                    报告编号=source["报告编号"],
+                    样品名称=source["样品名称"],
+                    报告总结论原文=source.get("报告总结论原文", ""),
+                    结论附注及限定条件=source.get("结论附注及限定条件", ""),
                     类型=key,
                     内容=value,
-                    位置=summary["原件位置"],
+                    位置=source["原件位置"],
                 )
             )
             if key == "结论问题":
                 publish(
-                    5, [dict(问题描述=value, 原件位置=summary["原件位置"])], d["pages"]
+                    5, [dict(问题描述=value, 原件位置=source["原件位置"])], d["pages"]
                 )
         save(result)
 
@@ -496,11 +509,7 @@ async def review(result, client, save, write):
         audit["页角色"], docs, batches = model_dispatch.assemble(
             frame, plan, {p: labels[p] for p in labels if p in pages}
         )
-        for d in docs:
-            for (batch, _, _), route in d["routes"].items():
-                project_ids[batch] = route["valid"]
         records = [rec["pages"] for rec in plan["records"]]
-        targets.update(conclusion_scope.page_targets(docs, records))
         params = {i: rec["params"] for i, rec in enumerate(plan["records"], 1)}
         # Keep estimates advisory. After routing, no longer reserve forecast
         # slots for continuation pages merged into a single report.
@@ -579,12 +588,17 @@ async def review(result, client, save, write):
         for card in cards:
             key = card["opinionId"]
             stage, _ = origins.get(key, (0, None))
-            if stage in (1, 2):
-                target = conclusion_scope.owner(card["original"].get("原件位置"), targets)
-                if target is None:
-                    audit.setdefault("unassignedIssues", []).append(key)
-                else:
-                    origins[key] = (stage, target)
+            if stage == 1:
+                dest = conclusion_scope.reports(card["original"], docs)
+            elif stage == 3:
+                dest = {doc["batch"] for doc in docs if conclusion_scope.includes(doc, origins[key][1])}
+            elif stage == 4:
+                dest = {origins[key][1]}
+            else:
+                continue
+            issue_targets[key] = dest
+            if not dest:
+                audit.setdefault("unassignedIssues", []).append(key)
         client.trim_forecast("核心", 0)
         pending = []
         for group, d in enumerate(docs, 1):
@@ -592,11 +606,9 @@ async def review(result, client, save, write):
                 fault(5, "结论", "报告总结论提取未取得", group)
             if len(d["summary"]) > 1:
                 fault(5, "结论", "同一报告存在重复总结论，保留原答", group)
-                if any(x != d["summary"][0] for x in d["summary"]):
-                    continue
             if d["summary"]:
                 batch = len(pending) + 1
-                pending.append(isolated(5, "结论", batch, conclusion(batch, d, d["summary"][0])))
+                pending.append(isolated(5, "结论", batch, conclusion(batch, d, d["summary"])))
         audit["conclusionBatches"] = len(pending)
         if docs and not pending:
             fault(5, "结论", "无可派发的总结论数据")
@@ -605,7 +617,12 @@ async def review(result, client, save, write):
     client.trim_forecast("结论", 0)
     cards.sort(key=lambda x: x["opinionId"])
     if cards:
-        inputs = [dict(编号=c["opinionId"], 问题结论=c["detail"]) for c in cards]
+        inputs = [
+            dict(编号=c["opinionId"], 问题结论=c["detail"], 板块=c["section"],
+                 **{k: v for k, v in c["original"].items()
+                    if k in ("问题项", "检测项目", "子项名称", "项目ID", "依据", "原件位置")})
+            for c in cards
+        ]
         reply = await isolated(0, "分级", 1, ask(0, "分级", dict(问题=inputs)))
         by_id = defaultdict(list)
         for item in (reply or {}).get("分级结果", []):

@@ -166,7 +166,7 @@ def build(out, a):
     plan = a["modelRouting"]
     out["dispatch"] = dict(
         reports=[
-            {k: r[k] for k in ("id", "pages", "direct", "support")}
+            {k: r[k] for k in ("id", "pages", "direct", "support", "uncertain") if k in r}
             for r in plan["reports"]
         ],
         records=[

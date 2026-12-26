@@ -238,13 +238,7 @@ class Client:
             raise ValueError("本包原图全部不可读，未派发")
         labels = {k: labels[k] for k in urls}
         state["images"] = list(labels)
-        if r == "技术" and state.get("missingImages"):
-            params = []
-            for item in data["记录试验参数"]:
-                remaining = [p for p in item["所属页"] if p in labels]
-                if remaining:
-                    params.append(dict(item, 所属页=remaining))
-            data = dict(data, 记录试验参数=params)
+        # Keep declared membership intact. The image list records actual delivery.
         body, ip = self.build_packet(s, data, labels, sizes, urls)
         need = forecast(self.c, s, ip, labels, batch, len(data.get("问题", [])))
         signature = sha256(
@@ -340,6 +334,14 @@ class Client:
             state="派发中",
             settlement="在途",
         )
+        def record(*args, **fields):
+            try:
+                self.write(*args, **fields)
+            except Exception as exc:
+                if isinstance(exc, SourceChanged) or type(exc).__name__ == "Stopped":
+                    raise
+                state["receiptStorageFailed"] = True
+
         self.pending[ticket] = dict(need, role=r)
         start = time.monotonic()
         try:
@@ -395,7 +397,7 @@ class Client:
                 ):
                     state["capacityRejected"] = True
             if not resp.is_success:
-                self.write(
+                record(
                     r,
                     "供应商容量拒绝，未重发"
                     if state.get("capacityRejected")
@@ -420,6 +422,17 @@ class Client:
                 if resp.is_success and not obj.get("error")
                 else ""
             )
+            if isinstance(choices, list) and len(choices) > 1:
+                record(r, "附加响应原文", requestId=ticket, extraResponses=[
+                    {"index": i, "content": (x.get("message") or {}).get("content"),
+                     "finish": x.get("finish_reason")}
+                    for i, x in enumerate(choices[1:], 1)
+                    if isinstance(x, dict) and isinstance(x.get("message"), dict)
+                ])
+                state["extraChoices"] = len(choices) - 1
+            if raw is not None and not isinstance(raw, str):
+                record(r, "非文本响应", requestId=ticket, responseContent=raw)
+                state["nonTextContent"] = True
             raw = raw if isinstance(raw, str) else ""
             state["receiptFinishReason"] = choice.get("finish_reason")
             try:
@@ -496,7 +509,18 @@ class Client:
                     and choice.get("finish_reason") == "stop"
                     and i + o <= hard
                 )
-                self.settle(ticket, receipt, raw, signature)
+                try:
+                    self.settle(ticket, receipt, raw, signature)
+                except Exception as exc:
+                    if isinstance(exc, SourceChanged) or type(exc).__name__ == "Stopped":
+                        raise
+                    # A failed usage transaction must not consume the only
+                    # copy of a returned answer. Do not retry or release funds.
+                    state.update(state="回执保存异常", settlement="用量未知")
+                    self.blocked_provider = "回执保存异常，停止新增请求"
+                    record(r, "结算异常，保留原始回执", requestId=ticket,
+                           reviewResponse=raw, finishReason=choice.get("finish_reason"))
+                    return answer, True
                 del self.pending[ticket]
                 self.used.append(receipt)
                 state.update(
@@ -510,7 +534,7 @@ class Client:
                 if i + o > hard:
                     broken = True
             if ticket in self.pending and raw:
-                self.write(
+                record(
                     r,
                     "用量未知的原始回执",
                     requestId=ticket,
@@ -537,7 +561,7 @@ class Client:
         finally:
             if ticket in self.pending:
                 state["settlement"] = "用量未知"
-                self.write(
+                record(
                     r,
                     "本包用量未知，保留原预留且不重发",
                     requestId=ticket,

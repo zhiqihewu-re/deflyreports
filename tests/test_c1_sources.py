@@ -81,7 +81,7 @@ class C1Sources(unittest.TestCase):
         rows, issues, _ = self.resolve([citation(NEW), citation(OLD, page="1.2")], [record])
         self.assertEqual(rows[0]["检索适用规范号"], OLD)
         self.assertFalse(rows[1]["日期依据"])
-        self.assertEqual(len(issues), 1)
+        self.assertFalse(issues)
         record["起止日期原文"] = "2026-05-19至日期不明"
         self.assertFalse(self.resolve([citation(NEW)], [record])[1])
 
@@ -89,7 +89,7 @@ class C1Sources(unittest.TestCase):
         rows, _, _ = self.resolve([citation(OLD)], [])
         self.assertEqual(list(self.trial(rows, "GB100-")[0]["_editionNotes"]), [OLD])
         rows, _, _ = self.resolve([citation(OLD), citation(NEW)], [])
-        self.assertFalse(self.trial(rows, "GB100-")[0]["_editionNotes"])
+        self.assertCountEqual(self.trial(rows, "GB100-")[0]["_editionNotes"], [OLD, NEW])
         refs = [citation("GB100-", 引用ID="a"), citation(OLD, page="2.1", 引用ID="b")]
         rows, _, _ = self.resolve(refs, [])
         self.assertEqual(rows[0]["原编号"], "GB100-")
@@ -108,7 +108,7 @@ class C1Sources(unittest.TestCase):
             self.assertEqual(report[0]["判定依据"], [OLD])
         rows, _, _ = self.resolve([citation(OLD, 用途="判定")], [])
         queries = self.trial(rows, OLD)
-        for body, expected in (("强度合格指标", False), ("附录A（规范性）强度试验方法", True)):
+        for body, expected in (("强度合格指标", True), ("附录A（规范性）强度试验方法", True)):
             materials = [dict(标准号=OLD, 原文片段=[dict(出处="A.1", 原文=body)])]
             with patch.object(src, "prepare", return_value=(materials, [], [])), patch.object(
                     src, "structured", return_value=([], [])):

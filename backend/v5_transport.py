@@ -11,7 +11,7 @@ def packet(stage, data, labels, sizes, urls=None):
         "通用": set(),
         "框架": set(),
         "技术": {"记录试验参数", "方法规范", "_标准图"},
-        "核心": {"报告核心数据", "核算结果", "支撑资料", "判定资料", "_标准图"},
+        "核心": {"报告核心数据", "核算结果", "支撑资料", "用途未确定的关联资料", "关联说明", "判定资料", "_标准图"},
         "结论": {"报告总结论", "已发现问题", "明确不符合事实"},
         "分级": {"问题"},
     }
@@ -71,20 +71,32 @@ def decode(raw, diagnostics=None):
 
     def pairs(values, path):
         result = {}
-        removed = set()
-        for k, v in values:
-            if k in removed:
+        occurrences = {}
+        for key, value in values:
+            if key not in result:
+                result[key] = value
                 continue
-            if k not in result:
-                result[k] = v
-            elif json.dumps(result[k], sort_keys=True) == json.dumps(v, sort_keys=True):
-                if not contract.delivery_field(path, k):
-                    repeated.add(k)
-            else:
-                removed.add(k)
-                if not contract.delivery_field(path, k):
-                    conflicts.add(k)
-                result.pop(k)
+            original = result[key]
+            if key not in occurrences:
+                occurrences[key] = [original]
+            occurrences[key].append(value)
+            (repeated if original == value else conflicts).add(key)
+        for key, versions in occurrences.items():
+            if diagnostics is not None:
+                diagnostics.setdefault("duplicateFields", []).append(
+                    {"path": list(path), "field": key, "values": versions}
+                )
+            if all(isinstance(x, list) for x in versions) and key not in (
+                "适用项目", "关联报告页", "审查归属", "相关项目ID"
+            ):
+                result[key] = [item for x in versions for item in x]
+            elif key in ("问题项", "问题说明", "问题描述", "依据", "结论问题", "结论说明") and all(
+                isinstance(x, str) for x in versions
+            ):
+                result[key] = "\n".join(versions)
+            elif any(x != versions[0] for x in versions[1:]):
+                # Conflicting addresses cannot authorize a new destination.
+                result[key] = None
         return result
 
     def consume(s, depth=0, path=()):
@@ -136,6 +148,8 @@ def decode(raw, diagnostics=None):
         if repeated:
             diagnostics["receiptEquivalentDuplicates"] = sorted(repeated)
     if not isinstance(answer, dict):
+        if diagnostics is not None:
+            diagnostics["unexpectedRoot"] = True
         return {}, True
     return answer, bool(not closed or tail.strip() or conflicts or repeated)
 
