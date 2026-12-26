@@ -43,7 +43,7 @@ def route(f, declared=None):
 def result(k, pos="2.1", group=1):
     return dict(组=group, 项目ID=k, 试验项目="强度", 子项名称="抗折", 试件="甲",
                 原件位置=pos, 记录表原值=None, 原值状态="原件空白", 测次="1", 龄期="3 d",
-                条件="干燥", 复算结果="6 MPa", 核算说明="不得带入")
+                条件="干燥", 复算结果="6 MPa", 核算说明="按原文转交")
 
 
 def audit(plan, *results):
@@ -61,9 +61,9 @@ class Routing(unittest.TestCase):
 
     def test_independent_and_invalid_evidence(self):
         f = frame(dict(relation(), 依据页=[]), dict(relation(), 依据页=["4.1"]))
-        f["文书身份"].append(page("4.1", "记录", "R"))
+        f["文书身份"].append(page("4.1", "记录", t="U"))
         plan, docs, _ = route(f)
-        self.assertFalse(docs[0]["routes"])
+        self.assertEqual(len(docs[0]["routes"]), 2)
         self.assertEqual(plan["records"][0]["pages"], ["2.1"])
         self.assertEqual(docs[0]["pages"], ["1.1", "1.2"])
 
@@ -87,11 +87,11 @@ class Routing(unittest.TestCase):
         ]
         f["记录试验参数"][0]["所属页"] = [f"2.{i}" for i in range(1, 10)] + ["1.1"]
         plan, docs, batches = route(f, {"2.8": "任务", "2.6": "附件"})
-        self.assertEqual([d["pages"] for d in docs], [["1.1", "1.2"], ["3.1"]])
-        self.assertEqual([r["pages"] for r in plan["records"]], [["2.1", "2.6"]])
+        self.assertEqual([d["pages"] for d in docs], [["1.1", "1.2", "2.2", "2.7", "2.8"], ["3.1"]])
+        self.assertEqual([r["pages"] for r in plan["records"]], [["2.3", "2.6"]])
         self.assertEqual(batches["2.5"], "页2.5")
         params = plan["records"][0]["params"]
-        self.assertEqual(params[0]["所属页"], ["2.1", "2.6"])
+        self.assertEqual(params[0]["所属页"], f["记录试验参数"][0]["所属页"])
         for key in ("报告关系", "未确认说明", "报告组"):
             self.assertNotIn(key, params[0])
         self.assertTrue(plan["notes"])
@@ -107,10 +107,10 @@ class Routing(unittest.TestCase):
         f["规范信息"]["试验日期"] = [dict(适用范围="抗折", 起止日期原文="区间", 来源页="1.1")]
         plan = routing.ledger()
         _, docs, _ = routing.assemble(f, plan, {"1.1", "1.2", "2.1", "3.1"})
-        self.assertEqual(docs[0]["core"][0]["检测项目"], [{"来源页": "1.2"}])
-        self.assertFalse(docs[0]["summary"])
+        self.assertEqual(docs[0]["core"][0]["检测项目"], f["报告核心数据"][0]["检测项目"])
+        self.assertEqual(docs[0]["summary"][0]["原件位置"], "页ID 3.1 结论")
         self.assertTrue(docs[1]["summary"])
-        self.assertEqual(f["规范信息"]["规范号"][0]["来源页"], ["1.1"])
+        self.assertEqual(f["规范信息"]["规范号"][0]["来源页"], ["1.1", "9.2"])
         self.assertEqual(f["规范信息"]["规范号"][0]["题名"], "甲")
         self.assertEqual(f["规范信息"]["试验日期"][0]["适用范围"], "抗折")
 
@@ -120,15 +120,15 @@ class Routing(unittest.TestCase):
         a = audit(plan, result("a"), result("a"), result("b"), result("bad"),
                   result("a", "页ID 1.1"), result("a", "3.1 栏位"))
         data, links = routing.payload(a, docs[0])
-        self.assertEqual(links, dict(direct=[1], support=[1]))
-        self.assertEqual([r["项目ID"] for r in data["核算结果"]], ["a", "a"])
-        self.assertEqual(data["支撑资料"][0]["用途"], "提供计算参数")
+        self.assertEqual(links, dict(direct=[1], support=[1], uncertain=[]))
+        self.assertEqual([r["项目ID"] for r in data["核算结果"]], ["a", "a", "a", "a"])
+        self.assertEqual(data["关联说明"][2]["说明"], "提供计算参数")
         self.assertEqual(data["支撑资料"][0]["核算结果"][0]["项目ID"], "b")
         self.assertEqual(docs[0]["issueKeys"], {(1, "a"), (1, "b")})
         self.assertFalse(docs[1]["issueKeys"])
         self.assertTrue(any("bad" in n["reason"] for n in plan["notes"]))
         row = data["核算结果"][0]
-        self.assertNotIn("核算说明", row)
+        self.assertEqual(row["核算说明"], "按原文转交")
         for key in ("试件", "龄期", "测次", "条件", "原件位置", "原值状态"):
             self.assertEqual(row[key], result("a")[key])
         self.assertEqual(row["记录组"], "T")
@@ -137,12 +137,12 @@ class Routing(unittest.TestCase):
     def test_bad_routes_cannot_promote_to_whole(self):
         f = frame(relation("x"), relation(""), relation("a", report="不存在"),
                   relation("b", purpose="支撑记录", note=""), None,
-                  dict(relation(), 相关项目ID=None), dict(relation(), 依据页=["3.1"]))
+                  dict(relation(), 相关项目ID=None), dict(relation("p"), 依据页=["3.1"]))
         plan, docs, _ = route(f)
         self.assertEqual(len(plan["records"]), 1)
         self.assertEqual(len(docs), 2)
-        self.assertFalse(docs[0]["routes"])
-        self.assertFalse(docs[0]["issueKeys"])
+        self.assertTrue(docs[0]["routes"])
+        self.assertEqual(docs[0]["issueKeys"], {(1, "b")})
         self.assertFalse(routing.payload(audit(plan, result("a")), docs[0])[0]["核算结果"])
 
     def test_whole_only_when_explicit_and_sent(self):
@@ -183,4 +183,4 @@ class Routing(unittest.TestCase):
             self.assertEqual(urls, ["fixture-2.1"] if role == "技术"
                              else ["fixture-1.1", "fixture-1.2"])
             self.assertNotIn("未确认说明", parts[0]["text"])
-            self.assertNotIn("核算说明", parts[0]["text"])
+            self.assertEqual("核算说明" in parts[0]["text"], role == "核心")

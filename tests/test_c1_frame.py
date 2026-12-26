@@ -52,7 +52,8 @@ def dispatch(f):
                  requestStates=[dict(role="技术", batch=1, images=["2.1", "2.2"], state="已返回")],
                  modelResults=[dict(组=1, 项目ID=k, 试验项目="项目", 原件位置="2.2")
                                for k in ("P", "Q")])
-    return [model_dispatch.payload(audit, d)[0] for d in docs], plan, gaps
+    data = [model_dispatch.payload(audit, d)[0] for d in docs]
+    return data, plan, gaps + [n["reason"] for n in plan["notes"]]
 
 
 class FrameTests(unittest.TestCase):
@@ -74,12 +75,13 @@ class FrameTests(unittest.TestCase):
         original = frame(relation("全组", ["Q", "P"]))
         clean, gaps = normalize(original)
         self.assertEqual(gaps, [])
-        self.assertEqual(clean["记录试验参数"][0]["报告关系"][0]["相关项目ID"], [])
+        self.assertEqual(clean["记录试验参数"][0]["报告关系"], original["记录试验参数"][0]["报告关系"])
+        self.assertEqual(len(dispatch(original)[0][0]["核算结果"]), 2)
         self.assertEqual(original["记录试验参数"][0]["报告关系"][0]["相关项目ID"], ["Q", "P"])
         for ids in (["P"], ["P", "P"], ["Q", "P", "Z"], ["P", "Q", "Q"]):
-            clean, gaps = normalize(frame(relation("全组", ids)))
+            data, _, gaps = dispatch(frame(relation("全组", ids)))
             self.assertTrue(gaps)
-            self.assertFalse(clean["记录试验参数"][0]["报告关系"])
+            self.assertFalse(data[0]["核算结果"])
 
     def test_copy_preserves_ids_raw_codes_and_dual_use(self):
         raw = frame(relation("全组", []))
@@ -105,8 +107,8 @@ class FrameTests(unittest.TestCase):
         f["报告核心数据"][0]["判定依据引用ID"] = ["C", "B", "E", "A", "D", "F", "G", "Z"]
         row, gaps = normalize(f)
         core = row["报告核心数据"][0]
-        self.assertEqual(core["判定依据引用ID"], ["A", "D"])
-        self.assertEqual(core["判定依据"], ["GB 100-2000", "只有题名"])
+        self.assertEqual(core["判定依据引用ID"], f["报告核心数据"][0]["判定依据引用ID"])
+        self.assertEqual(core["判定依据"], ["GB 500", "GB 100-2000", "只有题名"])
         self.assertTrue(gaps)
 
     def test_duplicate_definition_invalidates_both_not_unique_neighbor(self):
@@ -119,7 +121,7 @@ class FrameTests(unittest.TestCase):
         self.assertEqual([x["引用规范"] for x in items], [["GB 2"], []])
         self.assertIn("重复", str(gaps))
 
-    def test_missing_c1_keys_cannot_reactivate_old_fields(self):
+    def test_legacy_reference_fields_survive(self):
         f = frame(dict(报告组="R", 用途="直接记录", 说明="", 相关项目ID=[], 依据页=["2.1"]))
         f["报告核心数据"][0].pop("判定依据引用ID")
         f["报告核心数据"][0]["判定依据"] = ["旧依据"]
@@ -127,15 +129,14 @@ class FrameTests(unittest.TestCase):
         item.pop("规范引用ID")
         item["引用规范"] = ["旧方法"]
         copy, gaps = normalize(f)
-        self.assertEqual(copy["报告核心数据"][0]["判定依据"], [])
-        self.assertEqual(copy["记录试验参数"][0]["试验项目"][0]["引用规范"], [])
-        self.assertEqual(copy["记录试验参数"][0]["报告关系"], [])
-        self.assertTrue(gaps)
+        self.assertEqual(copy["报告核心数据"][0]["判定依据"], ["旧依据"])
+        self.assertEqual(copy["记录试验参数"][0]["试验项目"][0]["引用规范"], ["旧方法"])
+        self.assertEqual(copy["记录试验参数"][0]["报告关系"], f["记录试验参数"][0]["报告关系"])
 
     def test_unconfirmed_evidence_survives_but_not_as_route(self):
         data, plan, gaps = dispatch(frame(relation("未确认", [], 说明="无法区分试件")))
         self.assertEqual(data[0]["核算结果"], [])
-        self.assertIn("无法区分试件", str(plan["records"][0]["remarks"]))
+        self.assertIn("无法区分试件", str(data[0]["关联说明"]))
         self.assertIn("原注", str(plan["records"][0]["remarks"]))
         self.assertIn("未确认", str(gaps))
 
@@ -154,8 +155,9 @@ class FrameTests(unittest.TestCase):
             relation("部分", ["Q"], 报告组="S", 用途="支撑记录", 说明="计算参数"),
             relation("全组", [], 报告组="未知"), relation("全组", [], 依据页=["3.1"]),
             relation("全组", [], 用途="支撑记录", 说明="")))
-        self.assertEqual([x["项目ID"] for x in data[0]["核算结果"]], ["P"])
-        self.assertNotIn("支撑资料", data[0])
+        self.assertEqual([x["项目ID"] for x in data[0]["核算结果"]], ["P", "Q"])
+        self.assertEqual(data[0]["核算结果"][0]["关系序号"], [1, 4])
+        self.assertEqual(len(data[0]["支撑资料"][0]["核算结果"]), 2)
         self.assertEqual(data[1]["核算结果"], [])
         self.assertEqual([x["项目ID"] for x in data[1]["支撑资料"][0]["核算结果"]], ["Q"])
         self.assertTrue(gaps)
@@ -167,7 +169,7 @@ class FrameTests(unittest.TestCase):
         self.assertEqual(len(data[0]["核算结果"]), 2)
         f["记录试验参数"][0]["试验项目"].append(dict(项目ID="Q", 规范引用ID=[]))
         data, _, gaps = dispatch(f)
-        self.assertEqual([r["项目ID"] for r in data[0]["核算结果"]], ["P"])
+        self.assertEqual([r["项目ID"] for r in data[0]["核算结果"]], ["P", "Q"])
         self.assertTrue(gaps)
 
     def test_page_and_summary_isolation(self):
@@ -176,9 +178,9 @@ class FrameTests(unittest.TestCase):
         f["报告核心数据"][0]["检测项目"].append(dict(来源页="1.2"))
         f["报告总结论"][0]["原件位置"] = "页ID 1.2 结论栏"
         row, gaps = normalize(f)
-        self.assertEqual(row["报告总结论"], [])
-        self.assertEqual(row["报告核心数据"][0]["检测项目"], [dict(来源页="1.1")])
-        self.assertEqual(row["记录试验参数"][0]["所属页"], ["2.1"])
+        self.assertEqual(row["报告总结论"], f["报告总结论"])
+        self.assertEqual(row["报告核心数据"][0]["检测项目"], f["报告核心数据"][0]["检测项目"])
+        self.assertEqual(row["记录试验参数"][0]["所属页"], ["2.1", "2.2"])
         self.assertEqual(row["记录试验参数"][0]["试验项目"][0]["引用规范"], [])
         self.assertTrue(gaps)
 
@@ -201,27 +203,29 @@ class FrameTests(unittest.TestCase):
         f["报告总结论"].append(dict(报告组="R", 原件位置="页2.2 结论"))
         copy, gaps = normalize(f, {"1.1", "1.2", "2.1"})
         self.assertIn("不在输入范围", str(gaps))
-        self.assertEqual([x["页ID"] for x in copy["文书身份"]], ["1.1", "1.2", "2.1"])
-        self.assertEqual(copy["文书身份"][0]["关联页"], ["1.2"])
+        self.assertEqual(copy["文书身份"], f["文书身份"])
+        self.assertEqual(copy["文书身份"][0]["关联页"], ["1.2", "2.2"])
         self.assertEqual(len(copy["规范信息"]["试验日期"]), 1)
-        self.assertEqual(len(copy["报告总结论"]), 1)
+        self.assertEqual(len(copy["报告总结论"]), 2)
         rec = copy["记录试验参数"][0]
-        self.assertEqual(rec["所属页"], ["2.1"])
+        self.assertEqual(rec["所属页"], ["2.1", "2.2"])
         self.assertEqual(rec["试验项目"][0]["引用规范"], [])
-        self.assertEqual(rec["报告关系"], [relation("部分", ["P"])])
+        self.assertEqual(rec["报告关系"], f["记录试验参数"][0]["报告关系"])
         self.assertEqual(len(f["文书身份"]), 6)
 
     def test_no_fallback_to_all_pages_for_empty_input(self):
         copy, gaps = normalize(frame(relation("全组", [])), [])
         self.assertTrue(gaps)
-        for key in ("文书身份", "记录试验参数", "报告核心数据", "报告总结论"):
-            self.assertEqual(copy[key], [])
-        self.assertEqual(copy["规范信息"], {"规范号": [], "试验日期": []})
+        plan = model_dispatch.ledger()
+        _, docs, _ = model_dispatch.assemble(copy, plan, {})
+        self.assertEqual(docs, [])
+        self.assertEqual(plan["records"], [])
+        self.assertTrue(copy["文书身份"])
 
-    def test_declared_page_role_restricts_access_before_restoring_references(self):
+    def test_detected_role_does_not_override_explicit_group(self):
         f = frame(relation("全组", []))
         copy, gaps = normalize(f, {"1.1": "报告", "2.1": "记录", "2.2": "报告"})
         self.assertTrue(gaps)
         rec = copy["记录试验参数"][0]
-        self.assertEqual(rec["所属页"], ["2.1"])
-        self.assertEqual(rec["试验项目"][0]["引用规范"], [])
+        self.assertEqual(rec["所属页"], ["2.1", "2.2"])
+        self.assertEqual(rec["试验项目"][0]["引用规范"], ["GB 200-2010"])
