@@ -14,10 +14,25 @@ def workbook(report, version):
     book.properties.identifier = version
     book.properties.creator = "Defly"
     written = {}
+    full = report.get("fullText")
+    continuation = []
 
     def sheet(name, headers, widths, rows):
         target = book.create_sheet(name)
         values = [headers, *rows]
+        if full:
+            # UTF-16 Excel cells have a hard capacity. Preserve every segment,
+            # with the source sheet, issue identifier, cell and explicit order.
+            for i, row in enumerate(values[1:], 2):
+                short = list(row)
+                for j, value in enumerate(row, 1):
+                    if isinstance(value, str) and len(value.encode("utf-16-le")) > 65534:
+                        short[j - 1] = value[:16000]
+                        for start in range(16000, len(value), 16000):
+                            continuation.append((name, row[1] if name == "问题清单" else "",
+                                                 str(i), headers[j-1], str(start // 16000 + 1),
+                                                 value[start:start + 16000]))
+                values[i-1] = tuple(short)
         for i, row in enumerate(values, 1):
             for j, value in enumerate(row, 1):
                 value = str(value) if value is not None else ""
@@ -51,19 +66,31 @@ def workbook(report, version):
     ])
     grade, summary, location = PROBLEM_FIELDS
     ids = bool(report.get("paginated"))
-    sheet("问题清单", (grade, "审查板块", summary, "问题说明", "核查依据", location, "处置建议") + (("编号",) if ids else ()),
-          (12, 20, 42, 55, 48, 35, 40) + ((20,) if ids else ()), [
-        (f["grade"], report["sections"][f["section"] - 1]["title"], f["summary"], f["detail"],
-         f["basis"], f["location"]["text"], f["action"]) + ((f["key"],) if ids else ()) for f in report["issues"]
-    ])
+    if full:
+        sheet("问题清单", ("等级", "编号", "板块", "问题项", "检测项目", "子项名称", "问题说明",
+                         "核查依据", "原件位置", "处置建议", "系统提示"),
+              (12, 20, 22, 36, 32, 24, 64, 48, 35, 40, 30), [
+            (f["grade"], f["key"], report["sections"][f["section"] - 1]["title"],
+             f["title"], f["project"], f["subproject"], f["detail"], f["basis"],
+             f["location"]["text"], f["action"], f["notice"]) for f in report["issues"]
+        ])
+        sheet("资料转交", ("板块", "转交记录"), (22, 100), [
+            (s["title"], t) for s in report["sections"] for t in s.get("transfers", [])
+        ])
+    else:
+        sheet("问题清单", (grade, "审查板块", summary, "问题说明", "核查依据", location, "处置建议") + (("编号",) if ids else ()),
+              (12, 20, 42, 55, 48, 35, 40) + ((20,) if ids else ()), [
+            (f["grade"], report["sections"][f["section"] - 1]["title"], f["summary"], f["detail"],
+             f["basis"], f["location"]["text"], f["action"]) + ((f["key"],) if ids else ()) for f in report["issues"]
+        ])
     sheet("结论与处置建议", ("项目", "报告编号", "内容", "原文位置"), (18, 24, 80, 36), [
         *[(r["kind"], r["report"], r["content"], "") for r in report["opinions"]],
         *[("原报告结论", r["report"], " · ".join(filter(None, (r["content"], r["conditions"]))), r["location"]["text"])
           for r in report["originals"]],
         *[("处置建议", "", action, "") for action in report["actions"]],
     ] or [("结论审查", "", report["sections"][4]["message"], "")])
-    sheet("标准规范", ("规范编号", "核查结果", "适用范围", "原文出处", "原文证据", "受审位置"), (24, 20, 32, 44, 66, 32), [
-        (s["code"], "已核实适用", r["purpose"] + " · " + r["scope"], r["source"], r["quote"], r["location"]["text"])
+    sheet("标准规范", ("规范编号", "模型引文比对" if full else "核查结果", "适用范围", "原文出处", "原文证据", "受审位置"), (24, 20, 32, 44, 66, 32), [
+        (s["code"], r.get("status", "已核实适用"), r["purpose"] + (f" 第{r['group']}组" if full else "") + " · " + r["scope"], r["source"], r["quote"], r["location"]["text"])
         for s in report["standards"] for r in s["evidence"]
     ] + [(s["code"], "原件引用", "", "", "", "") for s in report["standards"] if not s["evidence"] or (ids and s["cited"])])
     if report.get("versionChecks"):
@@ -79,6 +106,11 @@ def workbook(report, version):
         + (r["location"]["text"],) for r in report["core"]
     ])
 
+    if report["sections"][3].get("facts"):
+        sheet("模型所列不符合事实", ("模型原述",), (110,), [(x,) for x in report["sections"][3]["facts"]])
+    if continuation:
+        sheet("超长文本续行", ("原表", "问题编号", "原行号", "字段", "片段序号", "接续原文"),
+              (20, 22, 16, 24, 12, 96), continuation)
     output = BytesIO()
     try:
         book.save(output)

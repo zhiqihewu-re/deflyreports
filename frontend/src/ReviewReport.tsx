@@ -5,13 +5,13 @@ import "./review-report.css";
 
 type Location = { text: string; links: { ref: string; label: string }[] };
 type Issue = {
-  listSummary?: string;
+  listSummary?: string; notice?: string;
   key: string; section: number; grade: string; summary: string;
   detail: string; basis: string; location: Location; action: string;
 };
 type Standard = {
   code: string; cited: boolean;
-  evidence: { purpose: string; scope: string; source: string; quote: string; location: Location }[];
+  evidence: { status?: string; group?: string; purpose: string; scope: string; source: string; quote: string; location: Location }[];
 };
 type CoreRow = {
   item: string; reportedRequirement: string; indicator: string; compliance: string; transfer: string; requirement: string; reported: string; decision: string; recorded: string; recalculated: string;
@@ -20,7 +20,7 @@ type CoreRow = {
 const sentences = (items: string[]) => items.filter(Boolean)
   .join("\n");
 export type PublicReview = {
-  paginated?: boolean; versionChecks?: string[];
+  fullText?: boolean; paginated?: boolean; versionChecks?: string[];
   name: string; state: string; generalOnly: boolean; completed: string;
   profiles: Record<string, string>[];
   documents: { name: string; pages: number; selected: number }[];
@@ -28,7 +28,7 @@ export type PublicReview = {
   pageCount: number; overview: string; bounds: string; empty: string;
   counts: { grade: string; count: number }[];
   standards: Standard[]; standardSummary: string;
-  issues: Issue[]; sections: { title: string; state: string; message: string; gaps?: string[] }[];
+  issues: Issue[]; sections: { title: string; state: string; message: string; gaps?: string[]; transfers?: string[]; facts?: string[] }[];
   technicalNotes: string[]; core: CoreRow[];
   coreColumns: string[]; problemColumns: string[];
   opinions: { report: string; kind: string; content: string }[];
@@ -54,7 +54,11 @@ function LocationLine({ location, job }: { location: Location; job?: PublicTask 
 
 function IssueDetail({ issue, job }: { issue: Issue; job?: PublicTask }) {
   return <article className="review-sheet-finding" id={"issue-" + issue.key} tabIndex={-1}>
-    <h4><span className="review-sheet-grade" data-grade={issue.grade}>{issue.grade}</span> · {issue.summary}</h4>
+    {issue.notice !== undefined ? <>
+      <h4><span className="review-sheet-grade" data-grade={issue.grade}>{issue.grade}</span> · {issue.key}</h4>
+      <p>{issue.listSummary}</p>
+      {issue.notice && <p className="v-warning">{issue.notice}</p>}
+    </> : <h4><span className="review-sheet-grade" data-grade={issue.grade}>{issue.grade}</span> · {issue.summary}</h4>}
     {issue.detail && issue.detail !== issue.summary && <p>{issue.detail}</p>}
     {issue.basis && <p className="review-sheet-secondary"><b>核查依据</b>　{issue.basis}</p>}
     <LocationLine location={issue.location} job={job} />
@@ -69,14 +73,14 @@ function Standards({ report, job, summary }: { report: PublicReview; job?: Publi
     <p>{summary || report.standardSummary}</p>
     {!!report.versionChecks?.length && <>
       <h4>原件引用与版本核查</h4>
-      {report.versionChecks.map(row => <p key={row}>{row}</p>)}
+      {report.versionChecks.map((row, i) => <p key={i}>{row}</p>)}
     </>}
-    <h4>正确适用规范</h4>
+    <h4>{report.fullText ? "模型引文与系统比对" : "正确适用规范"}</h4>
     {standards.length ? <p>{standards.map(row => row.code).join("、")}</p>
-      : <p>未取得经规范原文确认的适用规范。</p>}
+      : <p>{report.fullText ? "模型未提供规范引文。" : "未取得经规范原文确认的适用规范。"}</p>}
     {report.paginated && standards.map(row => row.evidence.map((e, i) =>
       <details key={row.code + ":" + i}>
-        <summary>{row.code} · {e.purpose} · {e.scope}</summary>
+        <summary>{row.code} · {e.purpose}{e.group && " 第" + e.group + "组"} · {e.scope}{e.status && " · " + e.status}</summary>
         <p>{e.source}　{e.quote}</p>
         <LocationLine location={e.location} job={job} />
       </details>))}
@@ -122,12 +126,14 @@ function Section({ report, index, job, documentView = false }: {
   ]) : "";
   return <section>
     <h3>{documentView ? "一二三四五"[index] + "、" : ""}{section.title}</h3>
+    {section.facts?.map((t, i) => <p key={"fact-" + i}>{t}</p>)}
+    {section.transfers?.map((t, i) => <p key={"transfer-" + i} className="review-sheet-secondary">{t}</p>)}
     {section.gaps?.map(gap => <p className="v-warning" key={gap}>范围说明　{gap}</p>)}
     {!inline && index !== 3 && issues.map(issue => <IssueDetail key={issue.key} issue={issue} job={job} />)}
     {index === 0 && !issues.length && <p>{section.message}</p>}
     {index === 1 && <Standards report={report} job={job} summary={standardSummary} />}
     {index === 2 && (report.technicalNotes.length
-      ? report.technicalNotes.map(note => <p key={note}>{note}</p>)
+      ? report.technicalNotes.map((note, i) => <p key={i}>{note}</p>)
       : !issues.length && <p>{section.message}</p>)}
     {index === 3 && <><Core report={report} job={job} />{issues.map(issue => <IssueDetail key={issue.key} issue={issue} job={job} />)}</>}
     {index === 4 && (documentView ? <p>{conclusion || section.message}</p> : <>
@@ -195,7 +201,7 @@ export function ReportSheet({ report }: { report: PublicReview }) {
       {report.issues.length ? <table className="review-sheet-grades">
         <thead><tr>{report.problemColumns.map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
         <tbody>{report.issues.map(issue => <tr key={issue.key}>
-          <td className="review-sheet-grade" data-grade={issue.grade}>{issue.grade}</td><td>{issue.listSummary || issue.summary}</td><td>{issue.location.text}</td>
+          <td className="review-sheet-grade" data-grade={issue.grade}>{issue.grade}{report.fullText && <><br />{issue.key}</>}</td><td>{issue.listSummary || issue.summary}{issue.notice && <p className="v-warning">{issue.notice}</p>}</td><td>{issue.location.text}</td>
         </tr>)}</tbody>
       </table> : <p>{report.empty}</p>}
     </section>

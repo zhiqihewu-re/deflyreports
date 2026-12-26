@@ -96,7 +96,7 @@ def _date_index(audit):
     for i, r in enumerate(rows(plan.get("records")), 1):
         key = f"记录组{i}"
         members[key] = set(r.get("pages") or [])
-        if audit.get("回执协议版本") not in ("V5.1.10-B", "V5.1.10-C1.1") and i not in support and len(owners[i]) == 1:
+        if audit.get("回执协议版本") not in ("V5.1.10-B", "V5.1.10-C1.1", "V5.1.10-C2") and i not in support and len(owners[i]) == 1:
             parent[key] = next(iter(owners[i]))
     # Only an explicitly addressed page belongs to the group's date evidence.
     address = defaultdict(set)

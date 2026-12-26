@@ -69,6 +69,8 @@ def manifest(job, *, require_export=True):
         "requestStates",
         "standardRows",
         "applicableStandards",
+        "modelCitations",
+        "unassignedIssues",
         "technicalGroups",
         "modelResults",
         "coreRows",
@@ -84,11 +86,9 @@ def manifest(job, *, require_export=True):
         "reportSummaries",
     ]
     audit = display.publication_audit({k: a[k] for k in allowed if k in a})
-    originals = (
-        (a.get("sectionOutputs") or {}).get("框架-1", {}).get("报告总结论", [])
-        or a.get("reportSummaries")
-        or []
-    )
+    frame = (a.get("sectionOutputs") or {}).get("框架-1")
+    summaries = frame.get("报告总结论") if isinstance(frame, dict) else None
+    originals = summaries if isinstance(summaries, list) and summaries else display.rows(a.get("reportSummaries"))
     audit["reportSummaries"] = [
         {
             k: v
@@ -107,9 +107,13 @@ def manifest(job, *, require_export=True):
         if isinstance(row, dict)
     ]
     cards = result["findings"]
-    ids = [c["opinionId"] for c in cards]
-    if any(not x for x in ids) or len(set(ids)) != len(ids):
-        raise HTTPException(409, "交付编号缺失或重复，请先核对本卷")
+    ids = [c.get("opinionId") for c in cards]
+    conflict = any(not isinstance(x, str) or not x.strip() for x in ids) or len(set(ids)) != len(ids)
+    if conflict:
+        if require_export:
+            raise HTTPException(409, "交付编号缺失或重复，请先核对本卷")
+        # A transient key is for navigation only. Never bind handling to this view.
+        cards = [dict(c, opinionId=f"read-only-{i}") for i, c in enumerate(cards, 1)]
     pages = [
         f"{p['file'] + 1}.{p['page']}"
         for p in result.get("pages", [])
@@ -176,6 +180,9 @@ def manifest(job, *, require_export=True):
                                        if r.get("报告编号")) or "未提供"
     view = profile if "profileVersion" in data else display.project(job, data)
     data["report"] = public_report.project(job, view)
+    if conflict:
+        data["readOnly"] = True
+        data["report"]["bounds"] += "交付编号异常，当前为只读副本，临时序号不用于人工处理。"
     data["version"] = digest(
         ["public-review-2", data, job.plan.get("budget", {}).get("hashes", []), job.names]
     )
@@ -228,7 +235,7 @@ def presentation_pages(job, report):
 def user_presentation(job, who):
     data = manifest(job, require_export=False)
     report = data["report"]
-    issue_keys = {issue["key"] for issue in report["issues"]}
+    issue_keys = set() if data.get("readOnly") else {issue["key"] for issue in report["issues"]}
     decisions = {
         key: {k: value[k] for k in ("state", "responsible", "note", "response", "handled") if k in value}
         for key, value in (job.decisions or {}).items() if key in issue_keys and isinstance(value, dict)
@@ -238,7 +245,7 @@ def user_presentation(job, who):
         tokens=job.tokens, cost=job.money, simulated=job.simulated, usageSource=job.usage_source,
         report=report, names=list(job.names), pages=presentation_pages(job, report),
         decisions=decisions, canTrace=can_trace(job, who),
-        publicationVersion=data["version"] if exportable(job) else None,
+        publicationVersion=data["version"] if exportable(job) and not data.get("readOnly") else None,
     )
 
 
@@ -252,7 +259,7 @@ def trace_presentation(job, who):
     for field in ("modelRouting", "sectionOutputs", "deliveryWarnings"):
         if field in audit:
             result["professionalReview"][field] = audit[field]
-    return dict(**job.public(), publicationVersion=data["version"] if exportable(job) else None,
+    return dict(**job.public(), publicationVersion=data["version"] if exportable(job) and not data.get("readOnly") else None,
                 display=data["display"], result=result, events=[], canTrace=True)
 
 class Intent(BaseModel):
@@ -351,14 +358,23 @@ def checked_issues(session, data):
             .all()
         )
     except SQLAlchemyError as exc:
+        if data["report"].get("fullText"):
+            return dict(index(data), issues=data["report"]["issues"], verified=False,
+                        warning="问题库暂时无法核对，只读展示原任务内容")
         raise HTTPException(503, "问题库暂时无法核对") from exc
     conflict = "问题库与交付版本不一致，请核对后再导出问题清单"
-    if len(entries) != len(cards):
+
+    def unmatched():
+        if data["report"].get("fullText"):
+            return dict(index(data), issues=data["report"]["issues"], verified=False, warning=conflict)
         raise HTTPException(409, conflict)
+
+    if len(entries) != len(cards):
+        return unmatched()
     for n, (row, card) in enumerate(zip(entries, cards, strict=True)):
         expected = projection(data["jobId"], n, card, {}, version)
         if any(row[k] != expected[k] for k in keys):
-            raise HTTPException(409, conflict)
+            return unmatched()
     return dict(index(data), issues=data["report"]["issues"], verified=True)
 
 # Bound lock storage independently of the number of jobs. Files are immutable by

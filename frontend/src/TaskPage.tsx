@@ -337,12 +337,14 @@ function Overview({ job, prefs, review }: { job: PublicTask; prefs: any; review:
       </div>
       {!issues.length && <p className="v-empty-issues">{report.empty}</p>}
       {issues.map(issue => {
-        const detail = issue.detail && issue.detail !== (issue.listSummary || issue.summary);
+        const detail = !report.fullText && issue.detail && issue.detail !== (issue.listSummary || issue.summary);
         const handling = job.decisions[issue.key];
-        return <article className="v-overview-issue" key={issue.key}>
+        return <article className="v-overview-issue" key={issue.key} data-key={issue.key}>
           <span className="v-issue-grade" data-kind={issue.grade}>{issue.grade}</span>
           <div>
+            {report.fullText && <small className="v-issue-key">{issue.key}</small>}
             <strong>{issue.listSummary || issue.summary}</strong>
+            {issue.notice && <p className="v-warning">{issue.notice}</p>}
             <a className="v-issue-source" href={review + issue.section + "/" + issue.key} title="查看问题与原文">
               {issue.location.text || "查看问题详情"}
             </a>

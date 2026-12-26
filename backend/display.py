@@ -205,7 +205,7 @@ def dispatch_rows(status):
         details = []
         for relation in rows(record.get("relations")):
             details.append(" · ".join(
-                key + " " + join(relation[key]) for key in ("报告组","用途","相关项目ID","说明","依据页")
+                key + " " + join(relation[key]) for key in ("报告组","用途","适用项目","关联范围","相关项目ID","说明","依据页")
                 if relation.get(key)
             ))
         detail = "模型关系　" + ("；".join(details) or "未指定报告关系")
@@ -213,7 +213,7 @@ def dispatch_rows(status):
             detail += "。未确认说明　" + join(record["remarks"])
         result.append(dict(section=3, label=label, pages=record["pages"], detail=detail))
     for batch, report in enumerate(rows(dispatch.get("reports")), 1):
-        batches = [name + " " + join(report[k]) for k,name in (("direct","直接记录"),("support","支撑记录"))
+        batches = [name + " " + join(report[k]) for k,name in (("direct","直接记录"),("support","支撑记录"),("uncertain","用途未确认"))
                    if report.get(k)]
         result.append(dict(section=4, label=f"报告组 {batch} · " + text(report.get("id")), pages=report["pages"],
                            detail="已发给核心的核算批次　" + "，".join(batches) if batches
@@ -280,7 +280,7 @@ def project(job, data):
     for f in result["findings"]:
         section=next((i for i,s in enumerate(sections,1) if s.get("section")==f.get("section")),0)
         kind=f.get("kind") if f.get("classification")=="llm" and f.get("kind") in delivery.KINDS else "未分类"
-        issues.append(dict(f,sectionNo=section,kind=kind,brief=brief(f.get("detail"))))
+        issues.append(dict(f,sectionNo=section,kind=kind,brief=f.get("detail") if a.get("回执协议版本") == "V5.1.10-C2" else brief(f.get("detail"))))
     def same_pages(x,y):
         return bool(x and y and set(x)==set(y))
     records=rows(a.get("modelResults"))

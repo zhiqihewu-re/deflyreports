@@ -297,6 +297,14 @@
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
+.v-issue-key {
+  display: block;
+  opacity: .75;
+  margin-bottom: 2px;
+}
+.v-issue-key + strong {
+  white-space: pre-wrap;
+}
 .v-overview-issue:first-of-type {
   margin-top: 8px;
 }

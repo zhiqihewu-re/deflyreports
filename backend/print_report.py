@@ -49,6 +49,7 @@ ul { margin: 4pt 0 8pt; padding-left: 14pt; }
 
 def compose(report):
     paged = report.get("paginated")
+    full = report.get("fullText")
     parts = []
     expected = []
 
@@ -56,7 +57,13 @@ def compose(report):
         text = str(text or "")
         if text:
             expected.append("".join(text.split()))
-        return escape(text)
+        # Use distinct font runs for hyphens that share a glyph in ReportSans.
+        # A distinct font run preserves both code points in PDF text extraction.
+        rendered = escape(text)
+        if full:
+            for ch in ("\u2010", "\u2011"):
+                rendered = rendered.replace(ch, f'<span style="font-family: DejaVu Sans">{ch}</span>')
+        return rendered
 
     def element(tag, text, css=""):
         if text:
@@ -94,6 +101,13 @@ def compose(report):
         parts.append("</tbody></table>")
 
     def issue(item):
+        if full:
+            element("h4", item["grade"] + " · " + item["key"])
+            element("p", item["listSummary"])
+            element("p", item["notice"], "location")
+            element("p", "核查依据　" + item["basis"] if item["basis"] else "")
+            element("p", item["location"]["text"], "location")
+            return
         parts.append(f'<h4><span class="grade-{escape(item["grade"], quote=True)}">{value(item["grade"])}</span> · {value(item["summary"])}</h4>')
         if item["detail"] and item["detail"] != item["summary"]:
             element("p", item["detail"])
@@ -138,8 +152,10 @@ def compose(report):
     element("p", report["overview"], "major")
     element("p", report["bounds"])
     element("h2", "问题分级表")
-    table(PROBLEM_FIELDS, (13, 63, 24), [
-        (item["grade"], item.get("listSummary", item["summary"]), item["location"]["text"]) for item in report["issues"]
+    table(report["problemColumns"] if full else PROBLEM_FIELDS, (13, 63, 24), [
+        (item["grade"] + ("\n" + item["key"] if full else ""),
+         item["listSummary"] + ("\n" + item["notice"] if item["notice"] else "") if full
+         else item.get("listSummary", item["summary"]), item["location"]["text"]) for item in report["issues"]
     ], [item["grade"] for item in report["issues"]])
     if not report["issues"]:
         element("p", report["empty"])
@@ -147,6 +163,10 @@ def compose(report):
     for n, section in enumerate(report["sections"], 1):
         items = [item for item in report["issues"] if item["section"] == n]
         element("h3", "一二三四五"[n - 1] + "、" + section["title"])
+        for fact in section.get("facts", []):
+            element("p", fact)
+        for transfer in section.get("transfers", []):
+            element("p", transfer, "location")
         for gap in section.get("gaps", []):
             element("p", "范围说明　" + gap, "location")
         if n == 2 and not report["generalOnly"]:
@@ -160,15 +180,16 @@ def compose(report):
                 element("h4", "原件引用与版本核查")
                 for check in report["versionChecks"]:
                     element("p", check)
-            element("h4", "正确适用规范")
+            element("h4", "模型引文与系统比对" if full else "正确适用规范")
             confirmed = [s for s in report["standards"] if s["evidence"]]
             if not confirmed:
-                element("p", "未取得经规范原文确认的适用规范。")
+                element("p", "模型未提供规范引文。" if full else "未取得经规范原文确认的适用规范。")
             element("p", "、".join(standard["code"] for standard in confirmed))
             if paged:
                 for standard in confirmed:
                     for row in standard["evidence"]:
-                        element("p", " · ".join(filter(None, [standard["code"], row["purpose"], row["scope"],
+                        element("p", " · ".join(filter(None, [standard["code"], row.get("status"), row["purpose"],
+                                f"第{row['group']}组" if full else "", row["scope"],
                                 row["source"], row["quote"], row["location"]["text"]])))
         elif n == 3:
             for note in report["technicalNotes"]:
@@ -184,6 +205,10 @@ def compose(report):
                         element("p", label + "　" + row[field])
                 element("p", row["location"]["text"], "location")
         elif n == 5:
+            if full:
+                for row in report["originals"]:
+                    element("p", " · ".join(filter(None, ["原报告结论", row["report"], row["content"],
+                                                          row["conditions"], row["location"]["text"]])))
             opinions = [item["content"] for item in report["opinions"]]
             conclusion = sentences([
                 *["　".join(filter(None, (item["report"] if len(opinions) > 1 else "", item["content"])))

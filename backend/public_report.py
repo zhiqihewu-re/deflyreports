@@ -128,9 +128,64 @@ def group_labels(audit, profiles, scope):
     return labels
 
 
+C2 = "V5.1.10-C2"
+
+
+def verbatim(value):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "、".join(map(verbatim, value))
+    if isinstance(value, dict):
+        return " · ".join(f"{k} {verbatim(v)}" for k, v in value.items())
+    return "" if value is None else str(value)
+
+
+def citation_rows(audit, cited, location):
+    """Keep every quotation. A stored match describes provenance only."""
+    def identity(row):
+        code = re.sub(r"\s+", "", text(row.get("规范编号"))).upper()
+        return (code, *(text(row.get(k)) for k in ("用途", "组", "适用范围", "出处", "原文引文")))
+
+    matched = {identity(r) for r in display.rows(audit.get("applicableStandards"))}
+    groups = {}
+    for row in display.rows(audit.get("modelCitations")):
+        code = verbatim(row.get("规范编号"))
+        groups.setdefault(code, []).append(dict(
+            purpose=verbatim(row.get("用途")), group=verbatim(row.get("组")),
+            scope=verbatim(row.get("适用范围")), source=verbatim(row.get("出处")),
+            quote=verbatim(row.get("原文引文")), location=location(row.get("来源页")),
+            status="已匹配" if identity(row) in matched else "未匹配",
+        ))
+    for code in cited:
+        groups.setdefault(code, [])
+    return [dict(code=code, cited=code in cited, evidence=items) for code, items in groups.items()]
+
+
+def complete_issue(item, section, grade, location):
+    raw = item.get("original")
+    raw = raw if isinstance(raw, dict) else {}
+    title = verbatim(raw.get("问题项"))
+    project = verbatim(raw.get("检测项目"))
+    subproject = verbatim(raw.get("子项名称"))
+    detail = verbatim(raw.get("问题说明", raw.get("问题描述", item.get("detail"))))
+    subject = " · ".join(filter(None, (project, subproject)))
+    summary = "\n".join(filter(None, (title, subject, detail)))
+    notice = "" if detail.strip() else "模型未提供问题正文"
+    return dict(
+        key=item["opinionId"], section=section, grade=grade,
+        title=title, project=project, subproject=subproject, summary=detail,
+        listSummary=summary, detail=detail, notice=notice,
+        basis=verbatim(raw.get("依据", item.get("basis"))),
+        location=location(raw.get("原件位置", item.get("location"))),
+        action=verbatim(item.get("action")),
+    )
+
+
 def project(job, view):
     audit = (job.result or {}).get("professionalReview") or {}
-    current = audit.get("回执协议版本") in ("V5.1.10-B", "V5.1.10-C1.1")
+    complete = audit.get("回执协议版本") == C2
+    current = complete or audit.get("回执协议版本") in ("V5.1.10-B", "V5.1.10-C1.1")
     docs = [dict(name=d["name"], pages=d["pages"], selected=d["selected"]) for d in view["documents"]]
     scope = set(view["scope"])
     labels = group_labels(audit, view["reports"], scope) if current else {}
@@ -196,9 +251,13 @@ def project(job, view):
                         links[page] = dict(ref=ref, label=page_label(ref))
         description = "、".join(unique(descriptions))
         suffix = "、".join(link["label"] for link in links.values() if link["label"] not in description)
-        return dict(text=" · ".join(filter(None, (description, suffix))), links=list(links.values()))
+        # Navigation labels are separate from the original model location.
+        label = verbatim(value) if complete and value != "" else " · ".join(filter(None, (description, suffix)))
+        return dict(text=label, links=list(links.values()))
 
     def prose(value):
+        if complete:
+            return verbatim(value)
         return TAGGED.sub(lambda m: page_label(m[1]) if ".".join(m[1].split(".")[:2]) in scope
                           and ".".join(m[1].split(".")[:2]) in page_names else "原文页", text(value))
 
@@ -209,6 +268,9 @@ def project(job, view):
             if item["kind"] != grade:
                 continue
             section = item["sectionNo"] or 1
+            if complete:
+                issues.append(complete_issue(item, section, grade, location))
+                continue
             full = prose(item.get("detail") or item.get("title"))
             summary = first_sentence(full) if current and section == 5 else full
             if current:
@@ -241,13 +303,16 @@ def project(job, view):
     standards = []
     # B accepts only evidence validated in the original group. Never re-approve
     # a retrieval candidate during presentation or consult a changing catalogue.
-    applicable = display.rows(audit.get("applicableStandards")) if current else applicable_evidence(audit)
-    cited = unique(view.get("cited", []))
-    for code in unique([*(r["规范编号"] for r in applicable), *cited]):
-        evidence = [dict(purpose=row["用途"], scope=prose(row["适用范围"]), source=row["出处"],
-                         quote=row["原文引文"], location=location("", row.get("来源页", [])))
-                    for row in applicable if row["规范编号"] == code]
-        standards.append(dict(code=code, cited=code in cited, evidence=evidence))
+    if complete:
+        standards = citation_rows(audit, unique(view.get("cited", [])), location)
+    else:
+        applicable = display.rows(audit.get("applicableStandards")) if current else applicable_evidence(audit)
+        cited = unique(view.get("cited", []))
+        for code in unique([*(r["规范编号"] for r in applicable), *cited]):
+            evidence = [dict(purpose=row["用途"], scope=prose(row["适用范围"]), source=row["出处"],
+                             quote=row["原文引文"], location=location("", row.get("来源页", [])))
+                        for row in applicable if row["规范编号"] == code]
+            standards.append(dict(code=code, cited=code in cited, evidence=evidence))
     notes = [] if any(issue["section"] == 3 for issue in issues) else [
         f"{name}　{value}" for name in DIMENSIONS
         for value in unique(prose(group["group"].get(name)) for group in view["groups"])
@@ -265,7 +330,7 @@ def project(job, view):
                 for r in view["opinions"] if text(r.get("内容"))]
     originals = [dict(report=report_label(r), content=prose(r.get("报告总结论原文")),
                       conditions=prose(r.get("结论附注及限定条件")), location=location(r.get("原件位置")))
-                 for r in view["originals"] if text(r.get("报告总结论原文"))]
+                 for r in view["originals"] if complete or text(r.get("报告总结论原文"))]
     notice = view["resultNotice"]
     status = view.get("overviewStatus") or view.get("reviewStatus") or {}
     limited = job.state == "部分完成" or notice["kind"] == "partial" or status.get("execution") == "部分完成"
@@ -297,7 +362,16 @@ def project(job, view):
                 "检索版实施 " + text(row["检索实施日期"]) if row.get("检索实施日期") and target != code else "",
                 text(row.get("候选说明")), text(row.get("确认状态")), prose(row.get("日期依据")),
             ))))
-        extra = dict(paginated=True, versionChecks=unique(checks))
+        extra = dict(paginated=True, versionChecks=checks if complete else unique(checks))
+        if complete:
+            extra["fullText"] = True
+            absent = audit.get("unassignedIssues") or []
+            if absent:
+                bounds += f"{len(absent)} 条意见未定位到报告，详见结论审查。"
+            if view.get("dispatchRows"):
+                bounds += "各组资料转交情况见板块明细。"
+            if any(i["notice"] for i in issues):
+                bounds += "有问题条目缺少正文，已保留原有字段。"
         missing = unique(text(x.get("页")) for x in display.rows(audit.get("未取到页")))
         if missing:
             bounds += "缺少原图：" + (location("", missing)["text"] or "、".join(missing)) + "。"
@@ -317,11 +391,16 @@ def project(job, view):
                 if text(row.get(key)):
                     notes.append(" · ".join(filter(None, [prefix, key, prose(row[key])])))
             for calc in group["calculations"]:
+                raw_value = calc.get("记录表原值")
+                original = (verbatim(raw_value) if complete and raw_value is not None
+                            else text(raw_value or calc.get("原值状态")))
+                result_value = (verbatim if complete else text)(calc.get("复算结果"))
                 notes.append(" · ".join(filter(None, [
                     prefix, text(calc.get("试验项目")), text(calc.get("子项名称")),
                     *(text(calc.get(k)) for k in ("试件", "龄期", "测次", "条件")),
-                    "原值 " + text(calc.get("记录表原值") or calc.get("原值状态")),
-                    "复算 " + text(calc["复算结果"]) if calc.get("复算结果") else "",
+                    verbatim(calc.get("结果条件")) if complete else "",
+                    "原值 " + original,
+                    "复算 " + result_value if result_value else "",
                     prose(calc.get("核算说明")), prose(calc.get("原件位置")),
                 ])))
     sections = []
@@ -335,6 +414,24 @@ def project(job, view):
             gaps = list(stages[i].get("gaps") or []) if i < len(stages) else []
             gaps.extend(f"第 {s.get('组')} 组 · {gap}" for s in display.rows(audit.get("sources"))
                         if s.get("板块") == i + 1 for gap in s.get("缺口") or [])
+            if complete:
+                if i == 3:
+                    for entry in view["core"]:
+                        row = entry["row"]
+                        for fact in display.rows(row.get("明确不符合事实")):
+                            fact_text = " · ".join(filter(None, ("模型所列不符合事实", text(row.get("检测项目")),
+                                                                  text(row.get("子项名称")), verbatim(fact))))
+                            sections[-1].setdefault("facts", []).append(fact_text)
+                if i == 4 and absent:
+                    gaps.append("未定位至报告的意见编号　" + verbatim(absent))
+                for entry in display.rows(audit.get("errors")):
+                    if {"通用": 0, "框架": 1, "规范号": 1, "技术": 2, "核心": 3, "结论": 4}.get(
+                            entry.get("stage"), 0) == i:
+                        gaps.append(f"{entry.get('stage', '')} 第 {entry.get('batch', '')} 组 · {entry.get('message', '')}")
+                sections[-1]["transfers"] = [
+                    f"{r['label']} · {r['detail']}" for r in view.get("dispatchRows", [])
+                    if r["section"] == i + 1
+                ]
             sections[-1]["gaps"] = unique(prose(gap) for gap in gaps)
     profiles = [{k: text(r[k]) for k in PROFILE if text(r.get(k))
                  and not re.fullmatch(r"[/／—-]+|未取得|未提供", text(r[k]))} for r in view["reports"]]
@@ -354,5 +451,5 @@ def project(job, view):
         **extra,
         technicalNotes=notes, core=core, opinions=opinions, originals=originals,
         actions=unique(issue["action"] for issue in issues),
-        coreColumns=list(CORE_FIELDS), problemColumns=list(PROBLEM_FIELDS),
+        coreColumns=list(CORE_FIELDS), problemColumns=["等级与编号", "问题内容", "原件位置"] if complete else list(PROBLEM_FIELDS),
     )
