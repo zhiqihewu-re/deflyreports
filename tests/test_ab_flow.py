@@ -109,7 +109,13 @@ class TestB(unittest.TestCase):
         stages=studio.initial()
         for role,prompt in zip(roles,blocks):
             stage=dict(stages[role].model_dump(),role=role,supportsThinking=True)
-            msg=wire.packet(stage,{}, {}, {})[0]["messages"]
+            body=wire.packet(stage,{}, {}, {})[0]
+            msg=body["messages"]
+            if role=="框架":
+                fields=body["response_format"]["json_schema"]["schema"]["properties"]
+                rel=fields["记录试验参数"]["items"]["properties"]["报告关系"]["items"]["properties"]
+                self.assertEqual(rel["用途"]["enum"],["直接记录","支撑记录"])
+                self.assertEqual(rel["关联范围"]["enum"],["全组","部分","未确认"])
             self.assertEqual(msg,[dict(role="system",content=prompt),dict(role="user",content=[])])
             if role in ("结论","分级"):
                 with self.assertRaises(ValueError):

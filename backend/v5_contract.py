@@ -204,6 +204,7 @@ def parameters(stage):
             "整份文书", "特定对象", "未确认"
         ]
         relation = shape["properties"]["记录试验参数"]["items"]["properties"]["报告关系"]
+        relation["items"]["properties"]["用途"]["enum"] = ["直接记录", "支撑记录"]
         relation["items"]["properties"]["关联范围"]["enum"] = ["全组", "部分", "未确认"]
         for field, keys in (
             ("文书身份", ("页ID", "文书类型", "文书名称", "文书编号", "关联页", "报告组", "记录组")),
