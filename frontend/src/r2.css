@@ -1,0 +1,322 @@
+.df-shell {
+  --rail: 200px;
+  padding-left: var(--rail);
+}
+@media (min-width: 1920px) {
+  .df-shell {
+    --rail: 220px;
+  }
+}
+.df-shell:has(.rail.rail-small),
+.df-shell:has(.df51-split) {
+  --rail: 60px;
+}
+.rail {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: var(--rail);
+  background: color-mix(in srgb, var(--df-paper) 72%, var(--df-bg));
+  border-right: 1px solid var(--df-line);
+  padding: 20px 9px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  z-index: 24;
+  color: var(--df-ink);
+}
+.rail > a {
+  margin: 0 auto 16px;
+  display: block;
+}
+.rail .df-brand img {
+  width: 34px;
+}
+.rail button,
+.rail .df-look summary,
+.rail .ac-user {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  height: 39px;
+  flex: none;
+  justify-content: flex-start;
+  font-size: 14px;
+  font-weight: 500;
+  padding: 0 11px;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  border-radius: 8px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.rail svg {
+  width: 19px;
+  height: 19px;
+  flex: none;
+}
+.rail .rail-new {
+  background: var(--df-accent);
+  color: var(--df-paper);
+  justify-content: center;
+}
+.rail button:not(.rail-new):hover,
+.rail summary:hover {
+  background: var(--df-bg);
+}
+.rail button[aria-current],
+.rail button[aria-pressed="true"] {
+  color: var(--df-accent);
+  background: color-mix(in srgb, var(--df-paper), var(--df-accent) 13%);
+  font-weight: 650;
+}
+.rail-list {
+  flex: 1;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.rail h3 {
+  font-size: 12px;
+  color: var(--df-muted);
+  margin: 22px 11px 6px;
+  font-weight: 500;
+}
+.rail .df-look fieldset {
+  position: fixed;
+  left: calc(var(--rail) + 6px);
+  right: auto;
+  bottom: 16px;
+  top: auto;
+  max-height: 90vh;
+  overflow: auto;
+  z-index: 35;
+  background: var(--df-paper);
+}
+.rail-foot {
+  display: flex;
+}
+.rail-foot button:last-child:not(:first-child) {
+  width: 38px;
+  padding: 8px;
+}
+.rail-foot button:first-child {
+  flex: 1;
+}
+.rail :focus-visible {
+  outline: 2px solid var(--df-accent);
+  outline-offset: -2px;
+}
+.rail .ac-user {
+  overflow: hidden;
+}
+.rail-mask {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: #10203366;
+  z-index: 23;
+}
+.rail-open {
+  margin: 10px;
+}
+@media (min-width: 1024px) {
+  :is(.rail.rail-small, .df-shell:has(.df51-split) .rail)
+    :is(
+      .df-brand > span,
+      .rail-item span,
+      .df-look summary span,
+      .rail-foot button + button
+    ) {
+    display: none;
+  }
+  :is(.rail.rail-small, .df-shell:has(.df51-split) .rail) h3 {
+    height: 1px;
+    background: var(--df-line);
+    margin: 13px 6px;
+    font-size: 0;
+  }
+  :is(.rail.rail-small, .df-shell:has(.df51-split) .rail)
+    .rail-item:is(:hover, :focus-visible)::after {
+    content: attr(data-tip);
+    position: fixed;
+    left: 57px;
+    background: var(--df-ink);
+    color: var(--df-paper);
+    font-size: 13px;
+    padding: 5px 10px;
+    border-radius: 6px;
+  }
+}
+@media (max-width: 1023px) {
+  .df-shell {
+    padding-left: 0;
+    --rail: 212px !important;
+  }
+  .rail.closed {
+    display: none;
+  }
+  .rail .df-look fieldset {
+    left: 10px;
+    bottom: 100px;
+  }
+}
+.paper-only {
+  padding-left: 0;
+}
+.paper-only :is(.rail, .rail-open) {
+  display: none;
+}
+.df-shell main#content {
+  padding-top: 14px;
+  min-width: 0;
+  max-width: 1680px;
+}
+.df-shell .v-heading {
+  margin: 10px 0 14px;
+}
+.v-summary .v-issue {
+  padding: 12px 0;
+  margin: 0;
+  line-height: 1.5;
+  font-size: 14px;
+}
+.v-summary .v-issue summary strong {
+  font-size: 16px;
+}
+.v-summary .v-issue summary p {
+  font-size: 14px;
+  margin: 4px 0;
+}
+.v-issue summary strong:after {
+  content: " ﹀";
+  color: var(--df-muted);
+  font-size: 12px;
+}
+.v-issue details[open] summary strong:after {
+  content: " ︿";
+}
+.df51 .df51-tabs {
+  position: sticky;
+  top: 0;
+  background: var(--df-paper);
+  z-index: 6;
+  flex-wrap: wrap;
+}
+.df51 [data-b2-row] {
+  scroll-margin-top: 85px;
+}
+.df51 .df51-reading {
+  min-width: 0;
+}
+.df51 .df61-core {
+  table-layout: fixed;
+  width: 100%;
+  min-width: 0;
+}
+.df51 .df61-core :is(th, td) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.r2-divider {
+  height: 20px;
+  border-left: 1px solid var(--df-line);
+  margin: 0 6px;
+}
+.r2-bad,
+.phase[data-state="缺口"] {
+  color: var(--df-warning);
+  font-weight: 600;
+}
+.phase[data-state="执行中"] {
+  color: var(--df-accent);
+}
+.phase[data-state="已完成"] {
+  color: color-mix(in srgb, #14a278 72%, var(--df-ink));
+}
+.r2-pages {
+  color: var(--df-accent);
+  font-size: 13px;
+}
+.df51 .df61-calc {
+  display: grid;
+  grid-template-columns: minmax(100px, 1fr) 2fr auto;
+  gap: 6px 14px;
+  align-items: baseline;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--df-line);
+}
+.df61-calc details[open] {
+  grid-column: 1/-1;
+}
+@media (max-width: 800px) {
+  .df51 .df61-calc {
+    display: block;
+  }
+}
+@media print {
+  .rail,
+  .rail-open {
+    display: none;
+  }
+  .df-shell {
+    padding: 0;
+  }
+}
+
+.rail-number {
+  margin-left: auto;
+  background: var(--df-tint);
+  color: var(--df-accent);
+  font-size: 12px;
+  padding: 1px 6px;
+  border-radius: 10px;
+}
+@media (max-height: 820px) {
+  .rail {
+    padding-top: 12px;
+    gap: 2px;
+  }
+  .rail h3 {
+    margin: 11px 10px 3px;
+  }
+  .rail > a {
+    margin-bottom: 9px;
+  }
+  .rail button,
+  .rail .df-look summary,
+  .rail .ac-user {
+    height: 36px;
+    min-height: 36px;
+  }
+}
+@media (min-width: 1024px) {
+  .df-shell:has(.df51-split) .rail-foot {
+    visibility: hidden;
+  }
+}
+.rail .df-brand small {
+  background: transparent;
+  padding: 0;
+}
+
+.rail .df-brand {
+  display: flex !important;
+}
+.rail.rail-small .ac-user:is(:hover, :focus-visible)::after,
+.rail.rail-small .df-look summary:is(:hover, :focus-visible)::after {
+  position: fixed;
+  left: 57px;
+  font-size: 13px;
+  background: var(--df-ink);
+  color: var(--df-paper);
+  padding: 6px 10px;
+  border-radius: 6px;
+  content: attr(title);
+}
+.df51 .r2-bad summary {
+  color: var(--df-warning);
+  font-weight: 600;
+}

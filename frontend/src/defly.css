@@ -1,0 +1,13 @@
+.app .logo span{background:white;box-shadow:none;border-radius:4px}
+.app .logo{flex-wrap:wrap;align-content:center;row-gap:0}
+.app:not(.mini) .logo small{flex-basis:100%;padding-left:44px;margin-top:-5px;color:#506684;line-height:1.2}
+.app .logo img,.ac-brand img{object-fit:cover;object-position:left center;background:white;aspect-ratio:1;transform:scale(1.02)}
+.df-delivery{padding:14px 0;border-block:1px solid #dbe4ef}
+.df-delivery summary{cursor:pointer;margin-top:10px;color:#33577b}
+.df-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;overflow-wrap:anywhere}
+.df-bar strong{font-size:16px}
+.df-bar small{margin-right:auto}
+.df-bar[role=status]{margin:8px 0 16px;padding:12px;background:#fff3df;color:#723800}
+.df-delivery code{overflow-wrap:anywhere;white-space:normal}
+.df-delivery p{overflow-wrap:anywhere}
+@media(prefers-reduced-motion:reduce){.df-bar *{transition:none}}

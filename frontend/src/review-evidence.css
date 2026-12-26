@@ -1,0 +1,531 @@
+.rv-report:has(.df51) {
+  max-width: none;
+}
+.df51 {
+  --paper: var(--df-paper, #fff);
+  --ink: var(--df-ink, #152e46);
+  --muted: var(--df-muted, #536782);
+  --line: var(--df-line, #dae4ef);
+  --accent: var(--df-accent, #195fc2);
+  --tint: var(--df-tint, #ecf4ff);
+  --warning: var(--df-warning, #9c470a);
+  --pad: var(--df-pad, 16px);
+  min-width: 0;
+  color: var(--ink);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+}
+.df51-main,
+.df51 .b2-evidence {
+  min-width: 0;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: var(--pad);
+  container-type: inline-size;
+}
+.df51
+  :is(
+    .df51-reading,
+    .df51-body,
+    .rv-scroll,
+    [data-section],
+    details,
+    .df51-fact,
+    .df51-summary > div
+  ) {
+  min-width: 0;
+  max-width: 100%;
+}
+.df51 :is(button, select, input:not([type="range"])) {
+  background: var(--paper);
+  border-color: var(--line);
+  color: var(--ink);
+  max-width: 100%;
+}
+.df51 :is(p, h2, h3, h4, b, summary) {
+  color: var(--ink);
+}
+.df51 small,
+.df51 .df51-basis,
+.df51 .df51-summary p,
+.df51 .df51-subhead span {
+  color: var(--muted);
+}
+.df51 button:is(:hover, [aria-pressed="true"]) {
+  color: var(--accent);
+  background: var(--tint);
+}
+.df51 [data-b2-row],
+.df51-tabs,
+.df51 .b2-evidence {
+  scroll-margin-top: 88px;
+}
+.df51 :is(input, select, button, summary):focus-visible,
+.df51 [data-b2-row]:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.df51 .df51-tools,
+.df51-subhead,
+.df51-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.df51 .df51-subhead h2 {
+  margin: 0;
+  font-size: 18px;
+  padding-right: 8px;
+}
+.df51-subhead label {
+  margin-left: auto;
+}
+.df51-summary,
+.df51-conclusions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--pad);
+  margin: var(--pad) 0;
+}
+.df51-summary > div + div,
+.df51-conclusions > section + section {
+  border-left: 1px solid var(--line);
+  padding-left: var(--pad);
+}
+.df51-summary strong,
+.df51-summary b {
+  display: block;
+  margin: 5px 0;
+  font-size: 16px;
+  line-height: 1.5;
+}
+.df51-summary strong {
+  font-size: 20px;
+}
+.df51 .df51-summary p {
+  margin: 4px 0;
+}
+.df51 .df51-gaps,
+.df51 .r51-gap {
+  color: var(--warning);
+  margin: 8px 0;
+  border-left: 3px solid currentColor;
+  padding: 4px 12px;
+}
+.df51 .df51-gaps :is(summary, p) {
+  color: inherit;
+  padding: 3px 0;
+  margin: 0;
+}
+.df51-actions {
+  padding: 8px 0;
+}
+.df51-tabs {
+  border-bottom: 1px solid var(--line);
+  gap: 4px;
+}
+.df51 .df51-tabs button {
+  font-size: 14px;
+  background: transparent;
+  border: none;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  padding: 12px 9px;
+}
+.df51 .df51-tabs button[aria-pressed="true"] {
+  background: transparent;
+  border-color: var(--accent);
+  font-weight: 600;
+  color: var(--accent);
+}
+.df51-tabs span {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.df51-reading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--pad);
+}
+.df51-indexed {
+  grid-template-columns: minmax(150px, 20%) minmax(0, 1fr);
+}
+.df51-outline,
+.df51 .b2-evidence {
+  position: sticky;
+  top: 76px;
+  max-height: calc(100dvh - 102px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  align-self: start;
+}
+.df51-outline {
+  padding: var(--pad) 10px 0 0;
+  border-right: 1px solid var(--line);
+}
+.df51 .df51-outline button {
+  border: 0;
+  width: 100%;
+  white-space: normal;
+  justify-content: flex-start;
+  text-align: left;
+  padding: 7px 2px;
+  overflow-wrap: anywhere;
+}
+.df51-status {
+  padding: var(--pad) 0 0;
+}
+.df51-status > small {
+  margin-top: 4px;
+}
+.df51-tools.df51-filters {
+  margin: 12px 0;
+}
+.df51 .df51-filters label {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 8px;
+  max-width: 100%;
+}
+.df51 .df51-filters input {
+  width: 184px;
+  min-width: 0;
+  border: 0;
+  padding: 7px;
+}
+.df51 .df51-filters select,
+.df51 .b2-evidence select {
+  width: auto;
+}
+.df51 .review51-issues article {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr) minmax(128px, 23%);
+  gap: var(--pad);
+  padding: var(--pad) 4px;
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+}
+.df51 .review51-issues #selected-issue {
+  background: var(--tint);
+}
+.df51 .df51-id code {
+  display: block;
+  font-size: 13px;
+}
+.df51 .df51-id span {
+  display: block;
+  font-size: 13px;
+  margin-top: 6px;
+  color: var(--muted);
+}
+.df51 .df51-ref,
+.df51 .df51-basis {
+  font-size: 13px;
+}
+.df51 .df51-fact strong {
+  font-size: 15px;
+  white-space: pre-wrap;
+}
+.df51 .df51-link {
+  background: transparent;
+  padding: 3px 4px;
+  border: 0;
+  color: var(--accent);
+  min-height: 26px;
+  gap: 1px;
+  white-space: normal;
+  text-align: left;
+}
+.df51 .df51-conclusions h4 {
+  margin-top: 0;
+}
+.df51 .rv-scroll {
+  overflow: auto;
+}
+.df51 .rv-scroll :is(td, th) {
+  color: var(--ink);
+  background: var(--paper);
+  border-color: var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+.df51 .rv-scroll th {
+  background: var(--df-bg, #f3f6f9);
+}
+.df51 .df51-cost {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  margin-top: 10px;
+}
+.df51 .df51-cost summary {
+  color: var(--muted);
+}
+.df51 .b2-trace {
+  margin: 10px 0;
+  padding: var(--pad);
+  border-left: 3px solid var(--accent);
+}
+.df51 .b2-trace input {
+  width: min(100%, 320px);
+}
+.df51 .b2-trace pre {
+  overflow: auto;
+  max-height: 46vh;
+  background: var(--df-bg, #f7f9fb);
+  color: var(--ink);
+}
+.df51 .b2-evidence .df51-tools {
+  margin-bottom: 10px;
+}
+.df51 .b2-adjust {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.df51 .b2-adjust input {
+  width: 84px;
+  padding: 0;
+  accent-color: var(--accent);
+}
+.df51 .b2-evidence .source-view .row select {
+  width: calc(100% - 58px);
+}
+.df51 .b2-evidence .paper-scroll {
+  max-height: 56dvh;
+}
+.df51 .paper-scroll,
+.df51 .paper-scroll :is(canvas, img),
+.original-dialog .paper-scroll :is(canvas, img) {
+  background: #fff;
+  filter: none;
+  color-scheme: light;
+}
+.df51 .b2-evidence .df51-ref {
+  color: var(--accent);
+  margin: 6px 0;
+}
+@container (max-width:780px) {
+  .df51 .df51-indexed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .df51 .df51-outline {
+    position: static;
+    max-height: 180px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .df51 .review51-issues article {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .df51 .df51-id,
+  .df51 .df51-refs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+  .df51 .df51-id span {
+    margin-top: 0;
+  }
+  .df51 .df51-summary,
+  .df51 .df51-conclusions {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .df51 .df51-summary > div + div,
+  .df51 .df51-conclusions > section + section {
+    padding-left: 0;
+    border: 0;
+  }
+}
+@media screen and (max-width: 980px) {
+  .df51.df51-split {
+    display: flex;
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .df51 .b2-evidence {
+    position: static;
+    max-height: none;
+    width: 100%;
+  }
+  .df51 .b2-adjust {
+    display: none;
+  }
+}
+@media print {
+  .df51,
+  .df51 .df51-main,
+  .df51 .df51-reading {
+    display: block !important;
+    container-type: normal;
+    border: 0;
+    padding: 0;
+  }
+  .df51 .rv-hide {
+    display: none !important;
+  }
+  .df51 .review51-issues article {
+    break-inside: avoid;
+  }
+}
+.df51 .df61-group,
+.df51 .df61-calc,
+.df51 .df61-event {
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+  min-width: 0;
+}
+.df51 .df61-group summary {
+  font-weight: 600;
+}
+.df51 .df61-group dl {
+  margin: 8px 0;
+}
+.df51 .df61-group dl > div {
+  display: grid;
+  grid-template-columns: 4em minmax(0, 1fr);
+  line-height: 1.75;
+  padding: 6px 0;
+}
+.df51 .df61-group dt {
+  color: var(--muted);
+}
+.df51 .df61-group dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.df51 .df61-calc b {
+  display: block;
+  margin-bottom: 6px;
+}
+.df51 .df61-calc .df51-tools {
+  gap: 18px;
+}
+.df51 .df61-calc p {
+  margin: 4px 0;
+}
+.df51 .df61-quotes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: 8px;
+}
+.df51 .df61-quotes blockquote {
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  color: var(--ink);
+}
+.df51 .df61-core :is(td, th) {
+  min-width: 6em;
+  line-height: 1.6;
+}
+.df51 .df61-core td:first-child {
+  min-width: 10em;
+}
+.df51 .df61-core td:first-child:has(details[open]) {
+  min-width: min(19em, 65vw);
+}
+.df51 .df61-core td details p {
+  margin: 4px 0;
+}
+.df51 .df61-core details summary {
+  color: var(--accent);
+}
+.df51 .df61-core tr:focus {
+  outline: 2px solid var(--accent);
+}
+.df51 .df61-search {
+  margin: 14px 0;
+}
+.df51 .df61-search select {
+  width: auto;
+  max-width: min(100%, 17em);
+}
+.df51 .df61-request-layout {
+  display: grid;
+  grid-template-columns: minmax(155px, 28%) minmax(0, 1fr);
+  gap: var(--pad);
+  align-items: start;
+  margin-top: 12px;
+}
+.df51 .df61-request-list {
+  overflow: auto;
+  max-height: 62vh;
+}
+.df51 .df61-request-list > button {
+  display: grid;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+  width: 100%;
+  justify-items: start;
+  justify-content: stretch;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 10px;
+}
+.df51 .df61-request-list b {
+  color: inherit;
+}
+.df51 .df61-record code,
+.df51 .df61-request-list code {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.df51 .df61-event,
+.df51 .df61-record {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.df51 .df61-event details[open] {
+  padding-left: 10px;
+  border-left: 2px solid var(--accent);
+}
+.df51 .b2-trace pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@container (max-width:760px) {
+  .df51 .df61-request-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .df51 .df61-request-list {
+    max-height: 200px;
+  }
+}
+
+.coverage-items {
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+.coverage-items > summary {
+  color: var(--df-accent);
+  cursor: pointer;
+}
+.coverage-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 8px 16px;
+  padding-block: 10px;
+  border-bottom: 1px solid var(--df-line);
+  break-inside: avoid;
+  line-height: 1.5;
+  font-size: 14px;
+}
+.coverage-item small {
+  display: block;
+  font-size: 13px;
+  color: var(--df-muted);
+}
+@media (max-width: 620px) {
+  .coverage-item { grid-template-columns: minmax(0, 1fr); }
+}

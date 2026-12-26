@@ -1,0 +1,221 @@
+"""V5.1 field trees generated from the approved document. No examples on wire."""
+
+import json
+import os
+from pathlib import Path
+
+REVISION = "V5.1.10"
+PROMPTS = json.loads(Path(__file__).with_name("v51_prompts.json").read_bytes())
+REPORT_HEADER = ("工程名称", "委托单位")
+APPLICABILITY_FIELD = "正确适用规范"
+
+
+def delivery_field(path, key):
+    """Optional presentation values are outside the review receipt checks."""
+    return (
+        (not path and key == APPLICABILITY_FIELD)
+        or (path == ("报告核心数据",) and key in REPORT_HEADER)
+        or (bool(path) and path[0] == APPLICABILITY_FIELD)
+    )
+
+
+PROMPTS["框架"] += (
+    "\n报告核心数据中的工程名称和委托单位只从同组报告原图对应栏按原文简要抄录。"
+    "未填写、无法辨认或同组值冲突时留空，不从委托单、文件名或其他报告推测。"
+)
+APPLICABLE_STANDARD = {"规范编号": "", "适用范围": "", "出处": "", "原文引文": ""}
+for role, material, scope in (
+    ("技术", "方法规范", "实际试验的方法和项目"),
+    ("核心", "判定资料", "受审报告的判定项目及适用条件"),
+):
+    PROMPTS[role] += (
+        f"\n在正确适用规范数组中，只填写能用本包{material}的规范正文确认适用于{scope}的依据。"
+        "每种不同适用范围可列一项，填写具体项目及适用条件，逐字复制标准号、对应片段出处和一段连续正文。"
+        "正文必须支持适用判断。只命中编号或版本、只找到标题或索引、仅有结构化摘要或模型推理、"
+        "适用条件无法确认时不填；没有确认项时返回空数组。"
+    )
+EXAMPLES = {
+    "框架": {
+        "文书身份": [
+            {
+                "页ID": "",
+                "报告组": "",
+                "记录组": "",
+                "文书类型": "",
+                "文书名称": "",
+                "文书编号": "",
+                "关联页": [""],
+            }
+        ],
+        "规范信息": {
+            "试验日期": [{"日期原文": "", "来源页": ""}],
+            "规范号": [{"规范编号": "", "来源页": [""]}],
+        },
+        "报告核心数据": [
+            {
+                "报告组": "",
+                "报告编号": "",
+                "样品名称": "",
+                "规格型号": "",
+                "等级": "",
+                **dict.fromkeys(REPORT_HEADER, ""),
+                "其他重要信息": {},
+                "判定依据": [""],
+                "检测项目": [
+                    {
+                        "项目名称": "",
+                        "子项名称": "",
+                        "相关条件": "",
+                        "单位": "",
+                        "来源页": "",
+                    }
+                ],
+            }
+        ],
+        "报告总结论": [
+            {
+                "报告组": "",
+                "报告编号": "",
+                "样品名称": "",
+                "报告总结论原文": "",
+                "结论附注及限定条件": "",
+                "原件位置": "",
+            }
+        ],
+        "记录试验参数": [
+            {
+                "记录组": "",
+                "报告关系": [
+                    {
+                        "报告组": "",
+                        "用途": "",
+                        "相关项目ID": [""],
+                        "说明": "",
+                        "依据页": [""],
+                    }
+                ],
+                "未确认说明": "",
+                "记录文书": "",
+                "所属页": [""],
+                "样品名称": "",
+                "试验项目": [
+                    {
+                        "项目名称": "",
+                        "项目ID": "",
+                        "试验方法": "",
+                        "引用规范": [""],
+                        "相关参数及条件": {},
+                    }
+                ],
+            }
+        ],
+    },
+    "通用": {"问题": [{"问题项": "", "问题说明": "", "原件位置": [""]}]},
+    "技术": {
+        "样品审查": {
+            "简要说明": "",
+            "问题": [{"项目ID": "", "问题描述": "", "依据": "", "原件位置": [""]}],
+        },
+        "设备审查": {
+            "简要说明": "",
+            "问题": [{"项目ID": "", "问题描述": "", "依据": "", "原件位置": [""]}],
+        },
+        "过程审查": {
+            "简要说明": "",
+            "问题": [{"项目ID": "", "问题描述": "", "依据": "", "原件位置": [""]}],
+        },
+        "参数审查": {
+            "简要说明": "",
+            "问题": [{"项目ID": "", "问题描述": "", "依据": "", "原件位置": [""]}],
+        },
+        "核算结果": [
+            {
+                "项目ID": "",
+                "试验项目": "",
+                "子项名称": "",
+                "复算结果": "",
+                "记录表原值": "",
+                "核算说明": "",
+                "原件位置": "",
+            }
+        ],
+        APPLICABILITY_FIELD: [APPLICABLE_STANDARD],
+    },
+    "核心": {
+        "逐项审查": [
+            {
+                "检测项目": "",
+                "子项名称": "",
+                "报告技术指标": "",
+                "正确技术要求": "",
+                "报告实测值": "",
+                "记录原值": "",
+                "复算结果": "",
+                "指标填报": "",
+                "实测符合性": "",
+                "单项判定": "",
+                "错录核对": "",
+                "原件位置": "",
+            }
+        ],
+        "问题": [{"检测项目": "", "问题描述": "", "依据": "", "原件位置": ""}],
+        APPLICABILITY_FIELD: [APPLICABLE_STANDARD],
+    },
+    "结论": {"结论问题": "", "结论说明": ""},
+    "分级": {"分级结果": [{"编号": "", "类别": ""}]},
+}
+
+
+def concurrency():
+    try:
+        return max(1, int(os.environ.get("METRA_V51_CONCURRENCY", "4")))
+    except ValueError:
+        return 4
+
+
+def schema(value):
+    if isinstance(value, list):
+        return {"type": "array", "items": schema(value[0])}
+    if isinstance(value, dict):
+        if not value:
+            return {"type": "object", "additionalProperties": {"type": "string"}}
+        return {
+            "type": "object",
+            "properties": {k: schema(v) for k, v in value.items()},
+            "required": list(value),
+            "additionalProperties": False,
+        }
+    return {"type": "string"}
+
+
+def parameters(stage):
+    role = stage["role"]
+    fields = EXAMPLES[role]
+    shape = (
+        schema(fields)
+        if role != "结论"
+        else {"oneOf": [schema({k: ""}) for k in fields]}
+    )
+    if role == "框架":
+        # Only order the outgoing schema. Keep EXAMPLES and project unchanged.
+        for field, keys in (
+            ("文书身份", ("页ID", "文书类型", "文书名称", "文书编号", "关联页", "报告组", "记录组")),
+            ("记录试验参数", ("记录文书", "所属页", "样品名称", "试验项目", "记录组", "报告关系", "未确认说明")),
+        ):
+            node = shape["properties"][field]["items"]
+            node["properties"] = {k: node["properties"][k] for k in keys}
+            node["required"] = list(keys)
+    result = {
+        "model": stage["model"],
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {"name": "report_review", "strict": True, "schema": shape},
+        },
+    }
+    if stage.get("outputLimit") is not None:
+        result["max_tokens"] = stage["outputLimit"]
+    if stage.get("supportsThinking"):
+        result["enable_thinking"] = stage["thinking"]
+        if stage["thinking"]:
+            result["thinking_budget"] = stage["reasoning"]
+    return result

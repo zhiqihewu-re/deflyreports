@@ -1,0 +1,4 @@
+name: defly-development
+include:
+  - path: compose.yaml
+    env_file: .env.dev

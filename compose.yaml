@@ -1,0 +1,117 @@
+x-engine: &engine
+  image: ${DEFLY_STACK_IMAGE:?Use environment.ps1}
+  pull_policy: never
+  restart: unless-stopped
+  read_only: true
+  init: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  networks: [private]
+  tmpfs: [/tmp]
+  stop_grace_period: 20m
+  volumes:
+    - ${DEFLY_STACK_DATA_DIR:?Use environment.ps1}/runtime:/opt/hj/.runtime
+    - ${STD_ROOT:-${DEFLY_STACK_DATA_DIR}/standards/source}:/opt/hj/std_md:ro
+    - ${CLEAN_ROOT:-${DEFLY_STACK_DATA_DIR}/standards/validated}:/opt/validated:ro
+  logging: &logging
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
+  environment: &engine_env
+    DEFLY_STANDALONE: "1"
+    DEFLY_SESSION_COOKIE: ${DEFLY_STACK_SESSION_COOKIE:?Use environment.ps1}
+    DEFLY_DEVELOPMENT_MOCK: ${DEFLY_DEVELOPMENT_MOCK:-0}
+    METRA_WORKERS: ${DEFLY_WORKERS:-3}
+    STD_PG_DATABASE: report_std
+    STD_PG_HOST: ${STD_HOST:-127.0.0.1}
+    STD_PG_PORT: ${STD_PORT:-5432}
+    EMBEDDING_BASE_URL: ${BGE_URL:-http://127.0.0.1:9999}
+    MINERU_API_URL: ${MINER_URL:-http://127.0.0.1:8000}
+    MILVUS_URI: ${MIL_URL:-http://127.0.0.1:19530}
+    MILVUS_ONLINE_COLLECTION: inspection_material_method
+    RERANK_API_URL: ${BGE_URL:-http://127.0.0.1:9999}/v1
+    EMBEDDING_MODEL_NAME: bge-m3
+    RERANK_MODEL_NAME: bge-reranker-v2-m3
+services:
+  api:
+    <<: *engine
+    build: .
+    secrets: [initial,pg,cache,standard]
+    command: ["python","-m","uvicorn","runtime:app","--host","0.0.0.0","--port","8080","--no-access-log","--no-proxy-headers","--limit-concurrency","48"]
+    environment:
+      <<: *engine_env
+      DEFLY_LAN_IP: ${DEFLY_STACK_LAN_IP:-192.168.101.239}
+      METRA_HOSTS: "localhost,127.0.0.1,${DEFLY_STACK_LAN_IP:-192.168.101.239}"
+    ports:
+      - "127.0.0.1:${DEFLY_STACK_PORT:?Use environment.ps1}:8080"
+      - "${DEFLY_STACK_LAN_IP:-192.168.101.239}:${DEFLY_STACK_PORT}:8080"
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=4)"]
+      interval: 10s
+      start_period: 18s
+      timeout: 6s
+      retries: 3
+  worker:
+    <<: *engine
+    secrets: [pg,cache,standard]
+    command: ["python","-u","worker.py"]
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD","python","-c","from pathlib import Path;import time;assert time.time()-Path('/tmp/worker.heartbeat').stat().st_mtime<30"]
+      interval: 10s
+      timeout: 4s
+      start_period: 18s
+      retries: 3
+  postgres:
+    image: postgres:16-alpine
+    logging: *logging
+    restart: unless-stopped
+    networks: [private]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: defly_review
+      POSTGRES_PASSWORD_FILE: /run/secrets/bootstrap
+    secrets: [pg,bootstrap]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init-db.sh:/docker-entrypoint-initdb.d/10-defly.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -h 127.0.0.1 -U defly -d defly_review"]
+      interval: 6s
+      timeout: 4s
+      retries: 6
+  redis:
+    image: redis:7-alpine
+    logging: *logging
+    restart: unless-stopped
+    networks: [private]
+    secrets: [cache]
+    tmpfs: [/run/defly]
+    volumes: [redisdata:/data]
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        printf 'requirepass %s\n' "$$(cat /run/secrets/cache)" >/run/defly/redis.conf
+        chown redis:redis /run/defly/redis.conf
+        exec docker-entrypoint.sh redis-server /run/defly/redis.conf --save "" --appendonly no --maxmemory 64mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD-SHELL","REDISCLI_AUTH=$$(cat /run/secrets/cache) redis-cli ping | grep -q PONG"]
+      interval: 8s
+      timeout: 4s
+      retries: 4
+volumes:
+  pgdata:
+  redisdata:
+networks:
+  private: {}
+secrets:
+  initial: {file: "${DEFLY_STACK_DATA_DIR}/secrets/owner.secret"}
+  standard: {file: "${DEFLY_STACK_DATA_DIR}/secrets/std-ro.secret"}
+  pg: {file: "${DEFLY_STACK_DATA_DIR}/secrets/pg.secret"}
+  bootstrap: {file: "${DEFLY_STACK_DATA_DIR}/secrets/bootstrap.secret"}
+  cache: {file: "${DEFLY_STACK_DATA_DIR}/secrets/redis.secret"}

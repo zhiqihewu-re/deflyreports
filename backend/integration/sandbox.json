@@ -1,0 +1,92 @@
+{
+  "status": "completed",
+  "overall_status": "pass",
+  "overall_label": "未发现确定性问题",
+  "partial": false,
+  "summary": "【沙箱模式】这是一份模拟审查结果，用于联调测试。实际审查不会消耗 LLM token。",
+  "material_type": "热轧带肋钢筋",
+  "grade": "HRB400E",
+  "facts": {
+    "report_no": "SANDBOX-2026-001",
+    "entrust_no": "SANDBOX-E-001",
+    "sample_no": "SANDBOX-S-001",
+    "material_type": "热轧带肋钢筋",
+    "grade": "HRB400E"
+  },
+  "detection_items": [
+    {
+      "param_name": "屈服强度",
+      "detect_result": "480 MPa",
+      "technical_indicators": "≥400 MPa",
+      "conclusion": "pass",
+      "conclusion_label": "通过"
+    },
+    {
+      "param_name": "抗拉强度",
+      "detect_result": "620 MPa",
+      "technical_indicators": "≥540 MPa",
+      "conclusion": "pass",
+      "conclusion_label": "通过"
+    }
+  ],
+  "rule_summary": [],
+  "issue_count": {
+    "total": 0,
+    "by_category": {
+      "虚假风险": 0,
+      "不实风险": 0,
+      "严重不规范行为": 0,
+      "其他问题": 0
+    },
+    "xj": 0,
+    "bs": 0,
+    "bgf": 0,
+    "qt": 0
+  },
+  "meta": {
+    "detectionSource": "sandbox",
+    "detectionSourceLabel": "沙箱模式（无真实检测数据）",
+    "detectionItemCount": 2,
+    "ruleLedgerRowCount": 2,
+    "issueCount": 0,
+    "gapCount": 0,
+    "undeterminedCount": 0,
+    "checkpointTotal": 0
+  },
+  "gap_count": 0,
+  "three_section_source": "legacy",
+  "candidates": [],
+  "narrative_analysis": "",
+  "three_section_analysis": [],
+  "standard_versions": [
+    {
+      "basis_code": "GB 1499.2-2024",
+      "version_tag": "",
+      "publish_year": "",
+      "status": "declared_in_report",
+      "source": "report"
+    },
+    {
+      "basis_code": "GB 1499.2-2024",
+      "version_tag": "GB 1499.2-2024",
+      "publish_year": 2024,
+      "implement_date": "2024-09-25",
+      "replaced_code": "GB/T 1499.2-2018",
+      "status": "published",
+      "note": "",
+      "source": "std.standard_master"
+    }
+  ],
+  "rule_version": "sandbox-v1",
+  "annotated_pdf_url": "",
+  "annotated_pdf_urls": [],
+  "annotation_status": "",
+  "annotation_commands": [],
+  "review_limitations": [],
+  "token_usage": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "total_tokens": 0,
+    "status": "complete"
+  }
+}
