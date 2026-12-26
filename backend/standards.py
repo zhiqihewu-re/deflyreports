@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from functools import lru_cache
 import re, json
+from time import monotonic
 import unicodedata
 import httpx
 from psycopg2 import connect, sql
@@ -79,20 +80,31 @@ def applicability(value):
     return " ".join(text.split())
 
 
+def _remaining_ms(deadline):
+    ms = int((deadline - monotonic()) * 1000)
+    if ms < 1:
+        raise TimeoutError("规范题名补查超时")
+    return ms
+
+
 @contextmanager
-def read():
+def read(deadline=None):
+    timeout = 5000 if deadline is None else _remaining_ms(deadline)
     c = connect(
         host=env("STD_PG_HOST", "127.0.0.1"),
         dbname=env("STD_PG_DATABASE", "report_std"),
         port=env("STD_PG_PORT", 5433),
         user="std_app_ro",
         password=env("STD_APP_RO_PASSWORD"),
-        connect_timeout=4,
-        options="-c default_transaction_read_only=on -c statement_timeout=5000",
+        connect_timeout=4 if deadline is None else 2,  # libpq minimum
+        options=f"-c default_transaction_read_only=on -c statement_timeout={timeout}",
         cursor_factory=RealDictCursor,
     )
     try:
         with c.cursor() as d:
+            if deadline is not None:
+                d.execute("select set_config('statement_timeout', %s, true)",
+                          (str(_remaining_ms(deadline)),))
             yield d
     finally:
         c.rollback()
@@ -108,25 +120,56 @@ def search(q):
         return d.fetchall()
 
 
-def histories(codes):
+def title_key(name):
+    text = unicodedata.normalize("NFKC", name or "")
+    return re.sub(r"[\s《》]", "", text).upper()
+
+
+def title_candidates(title, deadline):
+    """Exact titles only. A fourth match signals overflow, never uniqueness."""
+    with read(deadline) as d:
+        d.execute(
+            """select std_code from std.standard_version
+               where regexp_replace(upper(normalize(std_name, NFKC)), '[[:space:]《》]', '', 'g')=%s
+               order by std_code limit 4""",
+            (title_key(title),),
+        )
+        codes = [norm(r["std_code"]) for r in d.fetchall()]
+    if not codes or len(codes) > 3:
+        return codes, {}
+    return codes, histories(codes, deadline=deadline)
+
+
+def histories(codes, *, deadline=None):
     """Resolve exact cited families plus predecessors and successors in one local query."""
     families = sorted({re.sub(r"-[0-9]{4}$", "", norm(k)) for k in codes})
     rows = {k: [] for k in families}
     if not rows:
         return rows
-    with read() as d:
+    with read(deadline) as d:
         d.execute(
             """
+          with cited as (
+            select replaced_code from std.standard_version
+            where regexp_replace(replace(upper(std_code),' ',''),'-[0-9]{4}$','')=any(%s)
+          )
           select std_code,std_name,implement_date::text,replaced_code,is_current,is_superseded,table_exists
           from std.standard_version
           where regexp_replace(replace(upper(std_code),' ',''),'-[0-9]{4}$','')=any(%s)
           or regexp_replace(replace(upper(replaced_code),' ',''),'-[0-9]{4}$','')=any(%s)
+          or replace(upper(std_code),' ','') in (select replace(upper(replaced_code),' ','') from cited)
           order by implement_date,std_code
         """,
-            (families, families),
+            (families, families, families),
         )
-        for r in d.fetchall():
-            for family in {
+        records = d.fetchall()
+        predecessors = {}
+        for r in records:
+            key = re.sub(r"-[0-9]{4}$", "", norm(r["std_code"]))
+            if key in rows and r["replaced_code"]:
+                predecessors.setdefault(norm(r["replaced_code"]), set()).add(key)
+        for r in records:
+            for family in predecessors.get(norm(r["std_code"]), set()) | {
                 re.sub(r"-[0-9]{4}$", "", norm(r[k] or ""))
                 for k in ("std_code", "replaced_code")
             }:
