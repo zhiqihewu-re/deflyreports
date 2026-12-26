@@ -56,6 +56,20 @@ def dispatch(f):
 
 
 class FrameTests(unittest.TestCase):
+    def test_compound_citation_retains_incomplete_code_and_source(self):
+        f = frame()
+        source = f["规范信息"]["规范号"][1]
+        source["规范编号"] = "GB 100-2000、GB/T 200-"
+        copy, gaps = normalize(f)
+        self.assertEqual(gaps, [])
+        self.assertEqual(copy["记录试验参数"][0]["试验项目"][0]["引用规范"],
+                         ["GB 100-2000", "GB/T 200-"])
+        parts = [x for x in copy["规范信息"]["规范号"] if x["引用ID"] == "B"]
+        self.assertEqual(len(parts), 2)
+        self.assertTrue(all(x["引用原文"] == source["引用原文"] for x in parts))
+        source["规范编号"] = "GB 100-2000、疑似条款"
+        self.assertEqual(len(normalize(f)[0]["规范信息"]["规范号"]), 3)
+
     def test_full_scope_with_redundant_exact_ids(self):
         original = frame(relation("全组", ["Q", "P"]))
         clean, gaps = normalize(original)

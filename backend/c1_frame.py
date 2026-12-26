@@ -59,6 +59,23 @@ def _owners(rows, gaps, allowed_pages):
     return owners
 
 
+def _citation_parts(row):
+    """Split only fully recognizable, explicitly separated codes in one cell."""
+    from .standards import CODE, norm
+
+    raw = row.get("规范编号") or ""
+    title = (row.get("题名") or "").strip()
+    if title and raw.startswith(f"《{title}》"):
+        code = raw[len(title) + 2:].strip()
+        if CODE.fullmatch(norm(code)):
+            return [dict(row, 规范编号=code)]
+    parts = re.split(r"\s*[、,，;；\n]\s*", raw)
+    if (not title and len(parts) > 1 and
+            all(CODE.fullmatch(norm(k).removesuffix("-")) for k in parts)):
+        return [dict(row, 规范编号=k) for k in parts]
+    return [row]
+
+
 def _standards(info, owners, gaps):
     dates = []
     for row in info.get("试验日期", []):
@@ -94,7 +111,8 @@ def _standards(info, owners, gaps):
             gaps.append(label + " 来源页缺失、无效或跨组")
             continue
         row["来源页"] = pages
-        kept.append(row)
+        parts = _citation_parts(row)
+        kept.extend(parts)
         if not _id(key) or counts[key] != 1:
             gaps.append(label + " 缺失或重复，不作项目引用")
             continue
@@ -106,7 +124,7 @@ def _standards(info, owners, gaps):
         if not _id(text):
             gaps.append(label + " 编号与题名均缺失")
             continue
-        index[key] = (groups.pop(), set(valid), text)
+        index[key] = (groups.pop(), set(valid), [p.get("规范编号") or text for p in parts])
     info["规范号"] = kept
     return index
 
@@ -122,13 +140,14 @@ def _resolve(row, owner, index, gaps):
         if key not in index or index[key][0] != owner:
             gaps.append(f"{label} 无效或跨组 {key}")
             continue
-        _, uses, text = index[key]
+        _, uses, texts = index[key]
         if not uses & allowed:
             gaps.append(f"{label} 用途不符 {key}")
             continue
         row[source].append(key)
-        if text not in row[target]:
-            row[target].append(text)
+        for text in texts:
+            if text not in row[target]:
+                row[target].append(text)
 
 
 def _relations(row, owner, projects, owners, groups, gaps):
