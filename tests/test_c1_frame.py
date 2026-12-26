@@ -56,6 +56,17 @@ def dispatch(f):
 
 
 class FrameTests(unittest.TestCase):
+    def test_full_scope_with_redundant_exact_ids(self):
+        original = frame(relation("全组", ["Q", "P"]))
+        clean, gaps = normalize(original)
+        self.assertEqual(gaps, [])
+        self.assertEqual(clean["记录试验参数"][0]["报告关系"][0]["相关项目ID"], [])
+        self.assertEqual(original["记录试验参数"][0]["报告关系"][0]["相关项目ID"], ["Q", "P"])
+        for ids in (["P"], ["P", "P"], ["Q", "P", "Z"], ["P", "Q", "Q"]):
+            clean, gaps = normalize(frame(relation("全组", ids)))
+            self.assertTrue(gaps)
+            self.assertFalse(clean["记录试验参数"][0]["报告关系"])
+
     def test_copy_preserves_ids_raw_codes_and_dual_use(self):
         raw = frame(relation("全组", []))
         saved = deepcopy(raw)

@@ -160,6 +160,13 @@ def _relations(row, owner, projects, owners, groups, gaps):
             continue
         rel["依据页"] = pages
         chosen = rel.get("相关项目ID")
+        # Some replies enumerate every ID even with explicit whole-group scope.
+        # Accept only an exact bijection. Never widen a subset or a duplicate.
+        if (scope == "全组" and isinstance(chosen, list) and chosen
+                and all(_id(k) for k in chosen)
+                and len(chosen) == len(known) == sum(projects.values())
+                and set(chosen) == set(known)):
+            chosen = rel["相关项目ID"] = []
         if scope == "全组" and chosen == []:
             if not known:
                 gaps.append(label + " 全组无可识别项目")
