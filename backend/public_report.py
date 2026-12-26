@@ -95,9 +95,47 @@ def applicable_evidence(audit):
     return accepted
 
 
+def first_sentence(content):
+    # A full stop within a quote, a decimal point or a list marker is not a boundary.
+    head, stop, tail = content.partition("。")
+    if not stop or not tail.strip() or not head.strip() or "\n" in head:
+        return content
+    if any(head.count(a) != head.count(b) for a, b in ("“”", "「」", "（）", "()", "《》", "‘’")):
+        return content
+    if head.count('"') % 2 or re.match(r"^\s*(?:[0-9一二三四五]+|[。！？])\s*$", head):
+        return content
+    return head + stop
+
+
+def group_labels(audit, profiles, scope):
+    routing = audit.get("modelRouting") or {}
+    frame = (audit.get("sectionOutputs") or {}).get("框架-1") or {}
+    identities = display.rows(frame.get("文书身份")) if isinstance(frame, dict) else []
+    labels = {}
+    for name, key in (("报告", "reports"), ("记录", "records")):
+        groups = display.rows(routing.get(key))
+        for i, group in enumerate(groups):
+            pages = [p for p in group.get("pages", []) if p in scope and re.fullmatch(ADDRESS, p)]
+            if not pages:
+                continue
+            profile = profiles[i] if key == "reports" and i < len(profiles) else {}
+            numbers = unique(text(r.get("文书编号")) for r in identities if r.get("页ID") in pages)
+            number = profile.get("报告编号") or (numbers[0] if len(numbers) == 1 else "")
+            file, page = pages[0].split(".")[:2]
+            label = (number or name) + f"（文件{file}第{page}页起）"
+            for ref in pages:
+                labels[ref] = label
+    return labels
+
+
 def project(job, view):
+    audit = (job.result or {}).get("professionalReview") or {}
+    current = audit.get("回执协议版本") == "V5.1.10-B"
     docs = [dict(name=d["name"], pages=d["pages"], selected=d["selected"]) for d in view["documents"]]
     scope = set(view["scope"])
+    labels = group_labels(audit, view["reports"], scope) if current else {}
+    multi = len(view["reports"]) > 1
+    duplicate_names = Counter(d["name"] for d in docs)
     material = Counter()
     page_names = {}
     types = {}
@@ -125,6 +163,8 @@ def project(job, view):
     def page_label(ref):
         key = ".".join(ref.split(".")[:2])
         kind, filename, page = page_names[key]
+        if current and duplicate_names[filename] > 1:
+            return f"文件{key.split('.')[0]} · {filename}第 {page} 页"
         return f"{kind if kind and len(kind_files[kind]) == 1 else filename}第 {page} 页"
 
     def location(value, refs=()):
@@ -169,9 +209,17 @@ def project(job, view):
             if item["kind"] != grade:
                 continue
             section = item["sectionNo"] or 1
+            full = prose(item.get("detail") or item.get("title"))
+            summary = first_sentence(full) if current and section == 5 else full
+            if current:
+                refs = item.get("scope") if section >= 3 else item.get("refs")
+                names = unique(labels.get(".".join(p.split(".")[:2])) for p in refs or [] if isinstance(p, str))
+                if multi or (section == 3 and len((audit.get("modelRouting") or {}).get("records", [])) > 1):
+                    summary = " · ".join([*names, summary])
             issues.append(dict(
                 key=item["opinionId"], section=section, grade=grade,
-                summary=prose(item.get("detail") or item.get("title")),
+                summary=full,
+                **({"listSummary": summary} if current else {}),
                 detail=prose(item.get("detail")), basis=prose(item.get("basis")),
                 location=location(item.get("location"), item.get("refs", [])),
                 action=prose(item.get("action")),
@@ -191,7 +239,9 @@ def project(job, view):
         ))
 
     standards = []
-    applicable = applicable_evidence((job.result or {}).get("professionalReview") or {})
+    # B accepts only evidence validated in the original group. Never re-approve
+    # a retrieval candidate during presentation or consult a changing catalogue.
+    applicable = display.rows(audit.get("applicableStandards")) if current else applicable_evidence(audit)
     cited = unique(view.get("cited", []))
     for code in unique([*(r["规范编号"] for r in applicable), *cited]):
         evidence = [dict(purpose=row["用途"], scope=prose(row["适用范围"]), source=row["出处"],
@@ -202,9 +252,18 @@ def project(job, view):
         f"{name}　{value}" for name in DIMENSIONS
         for value in unique(prose(group["group"].get(name)) for group in view["groups"])
     ]
-    opinions = [dict(report=text(r.get("报告编号")), kind=text(r.get("类型")), content=prose(r.get("内容")))
+    def report_label(row):
+        if current and multi:
+            refs = location(row.get("位置") or row.get("原件位置"))["links"]
+            owners = unique(labels.get(".".join(link["ref"].split(".")[:2])) for link in refs)
+            if len(owners) == 1:
+                return owners[0]
+            return " · ".join(filter(None, (text(row.get("报告编号")), text(row.get("样品名称")))))
+        return text(row.get("报告编号"))
+
+    opinions = [dict(report=report_label(r), kind=text(r.get("类型")), content=prose(r.get("内容")))
                 for r in view["opinions"] if text(r.get("内容"))]
-    originals = [dict(report=text(r.get("报告编号")), content=prose(r.get("报告总结论原文")),
+    originals = [dict(report=report_label(r), content=prose(r.get("报告总结论原文")),
                       conditions=prose(r.get("结论附注及限定条件")), location=location(r.get("原件位置")))
                  for r in view["originals"] if text(r.get("报告总结论原文"))]
     notice = view["resultNotice"]
@@ -221,6 +280,50 @@ def project(job, view):
     elif job.plan.get("supersededBy"):
         bounds = "本次结果已有后续版本，仅供查阅。" + bounds
     stages = view.get("coverage", [])
+    extra = {}
+    if current:
+        checks = []
+        for row in display.rows(audit.get("standardRows")):
+            code = text(row.get("规范编号"))
+            target = text(row.get("检索适用规范号"))
+            checks.append(" · ".join(filter(None, (
+                location("", row.get("来源页")).get("text"),
+                "原引 " + (text(row.get("引用原文")) or code) if code else "",
+                text(row.get("栏位")), text(row.get("题名")), text(row.get("现行状态")), text(row.get("核查结果")),
+                "检索候选 " + target if target and target != code else "",
+                text(row.get("候选来源")), text(row.get("适用范围")), text(row.get("用途")),
+                "实施 " + text(row["实施日期"]) if row.get("实施日期") else "",
+                "替代 " + text(row["替代日期"]) if row.get("替代日期") else "",
+                "检索版实施 " + text(row["检索实施日期"]) if row.get("检索实施日期") and target != code else "",
+                text(row.get("候选说明")), text(row.get("确认状态")), prose(row.get("日期依据")),
+            ))))
+        extra = dict(paginated=True, versionChecks=unique(checks))
+        missing = unique(text(x.get("页")) for x in display.rows(audit.get("未取到页")))
+        if missing:
+            bounds += "缺少原图：" + (location("", missing)["text"] or "、".join(missing)) + "。"
+        failed = [SECTIONS[i] for i, stage in enumerate(stages[:5])
+                  if stage.get("state") in ("未完成", "部分完成") or stage.get("gaps")]
+        if failed:
+            bounds += "、".join(failed) + "存在缺口，详见相应板块。"
+        if counts["未分类"]:
+            bounds += f"{counts['未分类']} 条问题未取得有效分级，已保留。"
+        if any(s.get("缺口") for s in display.rows(audit.get("sources"))):
+            bounds += "部分规范原文未取得，检索缺口不计为原件问题。"
+        notes = []
+        for group in view["groups"]:
+            row = group["group"]
+            prefix = location("", row.get("页"))["text"]
+            for key in DIMENSIONS:
+                if text(row.get(key)):
+                    notes.append(" · ".join(filter(None, [prefix, key, prose(row[key])])))
+            for calc in group["calculations"]:
+                notes.append(" · ".join(filter(None, [
+                    prefix, text(calc.get("试验项目")), text(calc.get("子项名称")),
+                    *(text(calc.get(k)) for k in ("试件", "龄期", "测次", "条件")),
+                    "原值 " + text(calc.get("记录表原值") or calc.get("原值状态")),
+                    "复算 " + text(calc["复算结果"]) if calc.get("复算结果") else "",
+                    prose(calc.get("核算说明")), prose(calc.get("原件位置")),
+                ])))
     sections = []
     for i, name in enumerate(SECTIONS):
         state = text(stages[i].get("state")) if i < len(stages) else ""
@@ -228,8 +331,16 @@ def project(job, view):
                    "已审范围内未列出正式问题。" if state == "已完成" and i < 3 else
                    "未取得本板块审查结果。")
         sections.append(dict(title=name, state=state, message=message))
+        if current:
+            gaps = list(stages[i].get("gaps") or []) if i < len(stages) else []
+            gaps.extend(f"第 {s.get('组')} 组 · {gap}" for s in display.rows(audit.get("sources"))
+                        if s.get("板块") == i + 1 for gap in s.get("缺口") or [])
+            sections[-1]["gaps"] = unique(prose(gap) for gap in gaps)
     profiles = [{k: text(r[k]) for k in PROFILE if text(r.get(k))
                  and not re.fullmatch(r"[/／—-]+|未取得|未提供", text(r[k]))} for r in view["reports"]]
+    if current and multi:
+        for profile, group in zip(profiles, display.rows((audit.get("modelRouting") or {}).get("reports"))):
+            profile["报告位置"] = location("", group.get("pages"))["text"]
     ended = getattr(job, "ended", None)
     return dict(
         name=job.name, state=job.state, generalOnly=view["generalOnly"],
@@ -239,7 +350,8 @@ def project(job, view):
         overview=(f"发现 {len(issues)} 条正式问题 · " + "、".join(f"{grade} {counts[grade]}" for grade in GRADES if counts[grade])
                   if issues else notice["emptyText"]),
         bounds=bounds, empty=notice["emptyText"], counts=[dict(grade=grade, count=counts[grade]) for grade in GRADES if counts[grade]],
-        standards=standards, standardSummary=standard_overview(view["standardSummary"]), issues=issues, sections=sections,
+        standards=standards, standardSummary=(text(view["standardSummary"].get("text")) if current else standard_overview(view["standardSummary"])), issues=issues, sections=sections,
+        **extra,
         technicalNotes=notes, core=core, opinions=opinions, originals=originals,
         actions=unique(issue["action"] for issue in issues),
         coreColumns=list(CORE_FIELDS), problemColumns=list(PROBLEM_FIELDS),

@@ -47,12 +47,14 @@ def workbook(report, version):
         *[("受审文件", doc["name"]) for doc in report["documents"]],
         *[("材料页数", f"{m['name']} {m['pages']} 页") for m in report["materials"]],
         *[(name, value) for profile in report["profiles"] for name, value in profile.items()],
+        *[(section["title"] + " · 缺口", gap) for section in report["sections"] for gap in section.get("gaps", [])],
     ])
     grade, summary, location = PROBLEM_FIELDS
-    sheet("问题清单", (grade, "审查板块", summary, "问题说明", "核查依据", location, "处置建议"),
-          (12, 20, 42, 55, 48, 35, 40), [
+    ids = bool(report.get("paginated"))
+    sheet("问题清单", (grade, "审查板块", summary, "问题说明", "核查依据", location, "处置建议") + (("编号",) if ids else ()),
+          (12, 20, 42, 55, 48, 35, 40) + ((20,) if ids else ()), [
         (f["grade"], report["sections"][f["section"] - 1]["title"], f["summary"], f["detail"],
-         f["basis"], f["location"]["text"], f["action"]) for f in report["issues"]
+         f["basis"], f["location"]["text"], f["action"]) + ((f["key"],) if ids else ()) for f in report["issues"]
     ])
     sheet("结论与处置建议", ("项目", "报告编号", "内容", "原文位置"), (18, 24, 80, 36), [
         *[(r["kind"], r["report"], r["content"], "") for r in report["opinions"]],
@@ -63,7 +65,9 @@ def workbook(report, version):
     sheet("标准规范", ("规范编号", "核查结果", "适用范围", "原文出处", "原文证据", "受审位置"), (24, 20, 32, 44, 66, 32), [
         (s["code"], "已核实适用", r["purpose"] + " · " + r["scope"], r["source"], r["quote"], r["location"]["text"])
         for s in report["standards"] for r in s["evidence"]
-    ] + [(s["code"], "原件引用", "", "", "", "") for s in report["standards"] if not s["evidence"]])
+    ] + [(s["code"], "原件引用", "", "", "", "") for s in report["standards"] if not s["evidence"] or (ids and s["cited"])])
+    if report.get("versionChecks"):
+        sheet("规范版本核查", ("原引、版本状态及检索候选",), (110,), [(x,) for x in report["versionChecks"]])
     sheet("试验过程", ("核查说明",), (100,),
           [(note,) for note in report["technicalNotes"]] or [
               ("详见问题清单。" if any(issue["section"] == 3 for issue in report["issues"])

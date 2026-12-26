@@ -1,7 +1,8 @@
-"""Render the public review as one searchable PDF page."""
+"""Searchable public review, retaining the original format for legacy receipts."""
 from collections import Counter
 from html import escape
 from threading import Lock
+import unicodedata
 
 import pymupdf as pdf
 
@@ -11,6 +12,15 @@ from .public_report import CORE_FIELDS, CORE_VALUES, CORE_CHECKS, PROBLEM_FIELDS
 PDF_LOCK = Lock()
 ENGINE = "weasyprint"
 TEMPLATE = "defly-long-4"
+PAGED_TEMPLATE = "defly-paged-1"
+PAGED_CSS = """
+@page { size: 760pt 1075pt; margin: 32pt 29pt 42pt;
+    @bottom-center { content: counter(page) " / " counter(pages); color: #586c87; font-size: 9pt; }
+}
+thead { display: table-header-group; }
+tr { break-inside: avoid; }
+html, body, table, th, td { font-variant-ligatures: none; }
+"""
 CSS = """
 @page { size: 760pt 14000pt; margin: 26pt 29pt; }
 body { margin: 0; font: 10.5pt/1.6 ReportSans; color: #17273f; }
@@ -38,6 +48,7 @@ ul { margin: 4pt 0 8pt; padding-left: 14pt; }
 
 
 def compose(report):
+    paged = report.get("paginated")
     parts = []
     expected = []
 
@@ -57,11 +68,29 @@ def compose(report):
         parts.append("<table><colgroup>" + "".join(f'<col style="width:{w}%">' for w in widths)
                      + "</colgroup><thead><tr>" + "".join(f"<th>{value(h)}</th>" for h in headers)
                      + "</tr></thead><tbody>")
+        def split_cell(cell, width):
+            if not paged or not cell:
+                return [cell]
+            # Bound even a single table row with many explicit line breaks.
+            chunks, current = [], ""
+            for ch in cell:
+                if len(current) >= width * 12 or current.count("\n") >= 18:
+                    chunks.append(current)
+                    current = ""
+                current += ch
+            return [*chunks, current]
         for i, row in enumerate(rows):
-            cells = [f"<td>{value(cell) if cell else '—'}</td>" for cell in row]
-            if grades:
-                cells[0] = cells[0].replace("<td>", f'<td class="grade-{escape(grades[i], quote=True)}">', 1)
-            parts.append("<tr>" + "".join(cells) + "</tr>")
+            columns = [split_cell(cell, width) for cell, width in zip(row, widths)]
+            for j in range(max(map(len, columns))):
+                cells = []
+                for k, column in enumerate(columns):
+                    cell = column[j] if j < len(column) else ""
+                    if grades and j and k in (0, 2) and len(column) == 1:
+                        cell = column[0]
+                    cells.append(f"<td>{value(cell) if cell else ('' if j else '—')}</td>")
+                if grades:
+                    cells[0] = cells[0].replace("<td>", f'<td class="grade-{escape(grades[i], quote=True)}">', 1)
+                parts.append("<tr>" + "".join(cells) + "</tr>")
         parts.append("</tbody></table>")
 
     def issue(item):
@@ -110,7 +139,7 @@ def compose(report):
     element("p", report["bounds"])
     element("h2", "问题分级表")
     table(PROBLEM_FIELDS, (13, 63, 24), [
-        (item["grade"], item["summary"], item["location"]["text"]) for item in report["issues"]
+        (item["grade"], item.get("listSummary", item["summary"]), item["location"]["text"]) for item in report["issues"]
     ], [item["grade"] for item in report["issues"]])
     if not report["issues"]:
         element("p", report["empty"])
@@ -118,6 +147,8 @@ def compose(report):
     for n, section in enumerate(report["sections"], 1):
         items = [item for item in report["issues"] if item["section"] == n]
         element("h3", "一二三四五"[n - 1] + "、" + section["title"])
+        for gap in section.get("gaps", []):
+            element("p", "范围说明　" + gap, "location")
         if n == 2 and not report["generalOnly"]:
             element("p", sentences([report["standardSummary"], *[
                 " · ".join(dict.fromkeys(filter(None, (
@@ -125,11 +156,20 @@ def compose(report):
                 )))) for item in items
             ]]))
             items = []
+            if report.get("versionChecks"):
+                element("h4", "原件引用与版本核查")
+                for check in report["versionChecks"]:
+                    element("p", check)
             element("h4", "正确适用规范")
             confirmed = [s for s in report["standards"] if s["evidence"]]
             if not confirmed:
                 element("p", "未取得经规范原文确认的适用规范。")
             element("p", "、".join(standard["code"] for standard in confirmed))
+            if paged:
+                for standard in confirmed:
+                    for row in standard["evidence"]:
+                        element("p", " · ".join(filter(None, [standard["code"], row["purpose"], row["scope"],
+                                row["source"], row["quote"], row["location"]["text"]])))
         elif n == 3:
             for note in report["technicalNotes"]:
                 element("p", note)
@@ -160,14 +200,45 @@ def compose(report):
             element("p", section["message"])
         for item in items:
             issue(item)
-    style = print_engine.FONT_CSS + CSS
+    style = print_engine.FONT_CSS + CSS + (PAGED_CSS if paged else "")
     return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>' + style + "</style><body>" + "".join(parts) + "</body></html>", expected
+
+
+def verify_paged(document, expected):
+    def compact(value):
+        return "".join(unicodedata.normalize("NFKC", value).split()).replace("\u00ad", "")
+    # Use PDF content-stream order. Plain text extraction can interleave cells
+    # with adjacent columns and includes repeated running headers and footers.
+    body = []
+    for page in document:
+        chars = []
+        for run in page.get_texttrace():
+            for code, glyph, _, box in run["chars"]:
+                char = chr(code)
+                if not char.isspace():
+                    if glyph == 0 or char == "\ufffd" or not page.rect.contains(pdf.Point((box[0]+box[2])/2, (box[1]+box[3])/2)):
+                        raise ValueError("分页 PDF 正文缺字或超出页面")
+                    if box[1] < page.rect.height - 40:
+                        chars.append(char)
+        if not chars:
+            raise ValueError("分页 PDF 正文为空")
+        body.extend(chars)
+    rendered = compact("".join(body))
+    for value, count in Counter(map(compact, expected)).items():
+        if value and rendered.count(value) < count:
+            raise ValueError("分页 PDF 正文回读与审查结果不一致")
 
 
 def build_pdf(report, version):
     html, expected = compose(report)
     raw = print_engine.render(html)
     with PDF_LOCK, pdf.open(stream=raw, filetype="pdf") as source, pdf.open() as output:
+        if report.get("paginated"):
+            source.set_metadata({"title": "检测报告审查意见", "subject": version, "producer": PAGED_TEMPLATE})
+            payload = source.tobytes(garbage=3, deflate=True)
+            with pdf.open(stream=payload, filetype="pdf") as check:
+                verify_paged(check, expected)
+            return payload
         clips = []
         for page in source:
             # The renderer lays out bounded strips. Remove empty space and join

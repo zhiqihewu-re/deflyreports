@@ -380,13 +380,15 @@ def _publish(path, payload):
             os.unlink(temp)
 
 
-def _verify_pdf_version(payload, version):
-    from .print_report import PDF_LOCK, pdf
+def _verify_pdf_version(payload, version, paginated=False):
+    from .print_report import PDF_LOCK, PAGED_TEMPLATE, pdf
 
     if not payload.startswith(b"%PDF-") or not payload.rstrip().endswith(b"%%EOF"):
         raise ValueError("Incomplete PDF")
     with PDF_LOCK, pdf.open(stream=payload, filetype="pdf") as doc:
-        if len(doc) != 1 or doc.metadata.get("subject") != version:
+        if not len(doc) or (not paginated and len(doc) != 1) or doc.metadata.get("subject") != version:
+            raise ValueError("Wrong PDF version")
+        if paginated and doc.metadata.get("producer") != PAGED_TEMPLATE:
             raise ValueError("Wrong PDF version")
 
 
@@ -402,18 +404,19 @@ def _read_pdf(folder, pointer, data):
     payload = (folder / (checksum + ".pdf")).read_bytes()
     if len(payload) != meta["size"] or hashlib.sha256(payload).hexdigest() != checksum:
         raise ValueError("PDF checksum mismatch")
-    _verify_pdf_version(payload, data["version"])
+    _verify_pdf_version(payload, data["version"], data["report"].get("paginated"))
     return payload
 
 
 def pdf_bytes(data, refresh):
-    from .print_report import build_pdf, ENGINE, TEMPLATE
+    from .print_report import build_pdf, ENGINE, TEMPLATE, PAGED_TEMPLATE
 
     version = data["version"]
     if not re.fullmatch("[a-f0-9]{64}", version):
         raise HTTPException(409, "交付版本无效")
     folder = DATA / "opinion" / version
-    pointer = folder / f"{TEMPLATE}-{ENGINE}.json"
+    template = PAGED_TEMPLATE if data["report"].get("paginated") else TEMPLATE
+    pointer = folder / f"{template}-{ENGINE}.json"
     with _PDF_LOCKS[int(version[:2], 16) % len(_PDF_LOCKS)]:
         if not refresh and pointer.is_file():
             try:
@@ -423,7 +426,7 @@ def pdf_bytes(data, refresh):
 
         try:
             raw = build_pdf(data["report"], version)
-            _verify_pdf_version(raw, version)
+            _verify_pdf_version(raw, version, data["report"].get("paginated"))
             sha = hashlib.sha256(raw).hexdigest()
             folder.mkdir(parents=True, exist_ok=True)
             target = folder / (sha + ".pdf")
@@ -434,7 +437,7 @@ def pdf_bytes(data, refresh):
                 "sha256": sha,
                 "version": version,
                 "size": len(raw),
-                "engine": ENGINE, "template": TEMPLATE,
+                "engine": ENGINE, "template": template,
                 "jobId": data["jobId"],
             }
             _publish(pointer, json.dumps(meta).encode())

@@ -5,6 +5,7 @@ import "./review-report.css";
 
 type Location = { text: string; links: { ref: string; label: string }[] };
 type Issue = {
+  listSummary?: string;
   key: string; section: number; grade: string; summary: string;
   detail: string; basis: string; location: Location; action: string;
 };
@@ -19,6 +20,7 @@ type CoreRow = {
 const sentences = (items: string[]) => items.filter(Boolean)
   .join("\n");
 export type PublicReview = {
+  paginated?: boolean; versionChecks?: string[];
   name: string; state: string; generalOnly: boolean; completed: string;
   profiles: Record<string, string>[];
   documents: { name: string; pages: number; selected: number }[];
@@ -26,7 +28,7 @@ export type PublicReview = {
   pageCount: number; overview: string; bounds: string; empty: string;
   counts: { grade: string; count: number }[];
   standards: Standard[]; standardSummary: string;
-  issues: Issue[]; sections: { title: string; state: string; message: string }[];
+  issues: Issue[]; sections: { title: string; state: string; message: string; gaps?: string[] }[];
   technicalNotes: string[]; core: CoreRow[];
   coreColumns: string[]; problemColumns: string[];
   opinions: { report: string; kind: string; content: string }[];
@@ -65,9 +67,19 @@ function Standards({ report, job, summary }: { report: PublicReview; job?: Publi
   const standards = report.standards.filter(standard => standard.evidence.length);
   return <>
     <p>{summary || report.standardSummary}</p>
+    {!!report.versionChecks?.length && <>
+      <h4>原件引用与版本核查</h4>
+      {report.versionChecks.map(row => <p key={row}>{row}</p>)}
+    </>}
     <h4>正确适用规范</h4>
     {standards.length ? <p>{standards.map(row => row.code).join("、")}</p>
       : <p>未取得经规范原文确认的适用规范。</p>}
+    {report.paginated && standards.map(row => row.evidence.map((e, i) =>
+      <details key={row.code + ":" + i}>
+        <summary>{row.code} · {e.purpose} · {e.scope}</summary>
+        <p>{e.source}　{e.quote}</p>
+        <LocationLine location={e.location} job={job} />
+      </details>))}
   </>;
 }
 
@@ -110,6 +122,7 @@ function Section({ report, index, job, documentView = false }: {
   ]) : "";
   return <section>
     <h3>{documentView ? "一二三四五"[index] + "、" : ""}{section.title}</h3>
+    {section.gaps?.map(gap => <p className="v-warning" key={gap}>范围说明　{gap}</p>)}
     {!inline && index !== 3 && issues.map(issue => <IssueDetail key={issue.key} issue={issue} job={job} />)}
     {index === 0 && !issues.length && <p>{section.message}</p>}
     {index === 1 && <Standards report={report} job={job} summary={standardSummary} />}
@@ -182,7 +195,7 @@ export function ReportSheet({ report }: { report: PublicReview }) {
       {report.issues.length ? <table className="review-sheet-grades">
         <thead><tr>{report.problemColumns.map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
         <tbody>{report.issues.map(issue => <tr key={issue.key}>
-          <td className="review-sheet-grade" data-grade={issue.grade}>{issue.grade}</td><td>{issue.summary}</td><td>{issue.location.text}</td>
+          <td className="review-sheet-grade" data-grade={issue.grade}>{issue.grade}</td><td>{issue.listSummary || issue.summary}</td><td>{issue.location.text}</td>
         </tr>)}</tbody>
       </table> : <p>{report.empty}</p>}
     </section>

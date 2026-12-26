@@ -299,7 +299,7 @@ function Overview({ job, prefs, review }: { job: PublicTask; prefs: any; review:
           {report.profiles.length > 1 && <select aria-label="选择检测报告" value={current}
             onChange={e => choose(Number(e.target.value))}>
             {report.profiles.map((row, i) => <option key={i} value={i}>
-              {[row.报告编号, row.样品名称].filter(Boolean).join(" · ") || "检测报告"}
+              {[row.报告编号, row.样品名称, row.报告位置].filter(Boolean).join(" · ") || "检测报告"}
             </option>)}
           </select>}
         </div>
@@ -329,7 +329,7 @@ function Overview({ job, prefs, review }: { job: PublicTask; prefs: any; review:
     </section>
     <section className="v-summary-issues">
       <div className="v-pair">
-        <h2>二、问题清单</h2>
+        <h2>二、问题清单{report.paginated && "（全卷）"}</h2>
         {report.counts.length > 1 && <div className="v-filters" aria-label="按问题分类筛选">
           {[{ grade: "", count: report.issues.length }, ...report.counts].map(({ grade, count }) =>
             <button key={grade} aria-pressed={kind === grade} onClick={() => filter(grade)}>{grade || "全部"} {count}</button>)}
@@ -337,12 +337,12 @@ function Overview({ job, prefs, review }: { job: PublicTask; prefs: any; review:
       </div>
       {!issues.length && <p className="v-empty-issues">{report.empty}</p>}
       {issues.map(issue => {
-        const detail = issue.detail && issue.detail !== issue.summary;
+        const detail = issue.detail && issue.detail !== (issue.listSummary || issue.summary);
         const handling = job.decisions[issue.key];
         return <article className="v-overview-issue" key={issue.key}>
           <span className="v-issue-grade" data-kind={issue.grade}>{issue.grade}</span>
           <div>
-            <strong>{issue.summary}</strong>
+            <strong>{issue.listSummary || issue.summary}</strong>
             <a className="v-issue-source" href={review + issue.section + "/" + issue.key} title="查看问题与原文">
               {issue.location.text || "查看问题详情"}
             </a>
