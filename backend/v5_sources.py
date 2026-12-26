@@ -49,7 +49,9 @@ def dates(value):
     """Parse a stated date or closed range, leaving invalid and uncertain text visible."""
     if not isinstance(value, str):
         return None
-    match = DATE_RANGE.fullmatch(unicodedata.normalize("NFKC", value).strip())
+    text = unicodedata.normalize("NFKC", value).strip()
+    text = re.sub(r"(?<=\d)\s+(?=[年月日])|(?<=[年月])\s+(?=\d)", "", text)
+    match = DATE_RANGE.fullmatch(text)
     if not match:
         return None
     a = [int(n) for n in re.findall(r"\d+", match[1])]
@@ -461,6 +463,7 @@ _TITLE_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="edition-titl
 _COMMON = {
     "全部", "全组", "本组", "通用", "公共", "所有项目", "全部项目",
     "整份报告", "整份记录", "本报告", "本记录", "全报告", "全记录", "同组公共",
+    "全项", "全项目", "全样", "全样品", "全样品检测", "全部检测项目", "本次试验", "整份文书",
     "本组全部项目", "本报告全部项目", "本记录全部项目",
 }
 
@@ -505,7 +508,9 @@ class _Titles:
 
 def _scope(value):
     s = compact(value or "")
-    return "" if s in _COMMON else s
+    if s in _COMMON:
+        return ""
+    return re.sub(r"(?<=.)(?:试验|检测|检验)$", "", s)
 
 
 def _projects(info, batches):
@@ -529,30 +534,65 @@ def _projects(info, batches):
     return by_code
 
 
+# B used the same field for field labels and object names. Treat a bare
+# test-date heading as page-local evidence only. C1 scope is always explicit.
+_TEST_LABEL = re.compile(r"(?:试验|检测|检验)+(?:起止|开始|结束)?(?:日期|时间|时段|期)(?:全项)?")
+_OTHER_EVENT = re.compile(r"委托|受理|出具|签发|校准|标定|出厂|生产|制作|成型|制样|[收送取采]样|报告日期")
+_CLOCK = r"\d{1,2}[:时]\d{1,2}分?(?:[:分]\d{1,2}秒?)?"
+
+
 def _periods(info, batches, gaps):
-    periods = {}
+    periods, clues = {}, {}
     for item in info.get("试验日期", []):
         start, end = item.get("开始日期原文"), item.get("结束日期原文")
         raw = item.get("起止日期原文") or (f"{start}至{end}" if start and end else "")
-        period = dates(raw) or dates(item.get("日期原文"))
+        if not raw or re.fullmatch(rf"{_CLOCK}\s*[至到–—~～-]\s*{_CLOCK}", raw):
+            raw = item.get("日期原文") or ""
+        period = dates(raw)
+        level = item.get("适用层级")
+        label = compact(item.get("原栏目") or (item.get("适用范围") if level is None else "") or "")
+        scope = _scope(item.get("适用范围") if level is None else item.get("适用对象原文"))
+        shared = bool(label and not scope)
+        reason = ""
+        if _OTHER_EVENT.search(label):
+            reason = "非试验日期或混合栏"
+        elif level is None:
+            if _TEST_LABEL.fullmatch(label):
+                scope, shared = "", False
+            elif label in {"未确认", "不明", "未知", "未明确", "[]"}:
+                reason = "日期范围未确认"
+        elif level == "整份文书" and not item.get("适用对象原文"):
+            scope, shared = "", True
+        elif level != "特定对象" or not scope:
+            reason = "日期范围未确认"
         for page in _pages(item.get("来源页", "")):
             owner = batches.get(page)
             if not owner or isinstance(owner, tuple):
                 gaps.append(page + " 试验日期无法唯一归属")
                 continue
+            if reason:
+                clues.setdefault(owner, []).append((page, f"{page} {label} {raw} {reason}"))
+                continue
             if not period:
                 gaps.append(page + " 试验日期格式不确定")
-            scope = _scope(item.get("适用范围"))
-            periods.setdefault(owner, []).append((page, scope, period, bool(item.get("适用范围"))))
-    return periods
+            periods.setdefault(owner, []).append((page, scope, period, shared))
+    return periods, clues
 
 
 def _evidence(periods, origins, scope):
-    # Prefer an explicitly scoped project. An unlabelled date is local to its page.
     target = _scope(scope)
     matched = [(p, v) for p, s, v, _ in periods if s and s == target]
-    shared = [(p, v) for p, s, v, explicit in periods if not s and (explicit or p in origins)]
-    values = matched or shared
+    local = [(p, v) for p, s, v, shared in periods if not s and not shared and p in origins]
+    common = [(p, v) for p, s, v, shared in periods if not s and shared]
+    values = matched or common or local
+    if not target and values:
+        # Do not silently share a global version across incompatible project periods.
+        if not all(v for _, v in values):
+            return []
+        lo = min(v[0] for _, v in values)
+        hi = max(v[1] for _, v in values)
+        if any(s and (not v or v[0] < lo or v[1] > hi) for _, s, v, _ in periods):
+            return []
     return values if all(v for _, v in values) else []
 
 
@@ -615,6 +655,11 @@ def _resolve_row(ref, entries, evidence, titles, available):
     title = "" if citation_absence(ref["题名"]) else standards.title_key(ref["题名"])
     if title in ("未填写", "未取得", "不可辨认", "未注明", "未提供"):
         title = ""
+    supported = title and title in standards.title_key(ref["引用原文"])
+    title_state = "原文可见" if supported else ("原文未见提取题名" if title else "未列题名")
+    if not supported:
+        title = ""
+    number_status = status if available else "查库失败"
     known = standards.title_key(entry.get("std_name"))
     conflict = bool(title and known and title != known)
     target, source, warning = "", "", ""
@@ -633,17 +678,23 @@ def _resolve_row(ref, entries, evidence, titles, available):
             if state == "符合" and (not title or title == standards.title_key(match.get("std_name"))):
                 target = candidate
                 source = "同号历版" if family(code) == family(target) else "明确替代关系"
-    if available and not target and title and evidence and status in (
+    title_candidate = ""
+    if available and not target and title and (evidence or conflict) and status in (
         "编号与题名不符", "目录未收录或版本不唯一", "未写版本年份", "编号无法解析"
     ):
         target, entries, warning = _named_edition(titles, code, title, evidence)
+        title_candidate = target
+        if conflict and number_status not in ("试验时尚未实施", "试验时已被替代"):
+            target = ""
+            warning = warning or "原文题名与编号冲突，保留两路候选"
         if target:
             source = "完整题名与试验日期"
     chosen = next((e for e in entries if standards.norm(e["std_code"]) == target), {})
     current = entry.get("is_current")
     basis = "、".join(dict.fromkeys(f"{p} {a} {b}" for p, (a, b) in evidence))
     return dict(
-        ref, 检索适用规范号=target, 实施日期=since, 替代日期=until,
+        ref, 题名核对=title_state, 编号版本核查=number_status, 题名候选=title_candidate,
+        检索适用规范号=target, 实施日期=since, 替代日期=until,
         核查结果=status, 日期依据=basis, 目录题名=entry.get("std_name") or "",
         现行状态="未知" if current is None else ("现行" if current else "非现行"),
         候选来源=source, 候选说明=warning, 检索实施日期=iso(chosen.get("implement_date")),
@@ -676,18 +727,53 @@ def _issue(row, evidence):
 checkpoint = ContextVar("lookup_checkpoint", default=None)
 
 
+def _complete_citations(row, refs, history, evidence):
+    code = row["规范编号"]
+    if not code or code != family(code) or not standards.CODE.fullmatch(code):
+        return
+    matches = [
+        r for r in refs if r["规范编号"] != code and family(r["规范编号"]) == code
+        and r["规范编号"] in standards.retrieval_codes(r["引用原文"])
+        and (not _scope(r["适用范围"]) or _scope(r["适用范围"]) == _scope(row["适用范围"]))
+    ]
+    row["同卷完整引用"] = [
+        {k: r[k] for k in ("规范编号", "来源页", "批次")} for r in matches
+    ]
+    if row["检索适用规范号"] or history is None:
+        return
+    local = {r["规范编号"] for r in matches if r["批次"] == row["批次"]}
+    if len(local) > 1:
+        row["候选说明"] = row["候选说明"] or "同组完整引用版本不唯一"
+    elif len(local) == 1:
+        candidate = local.pop()
+        entry, since, _, state = _window(candidate, history.get(code, []), evidence)
+        if not entry or (evidence and state != "符合"):
+            return
+        if row["题名核对"] == "原文可见" and (
+            standards.title_key(row["题名"]) != standards.title_key(entry.get("std_name"))
+        ):
+            return
+        row.update(检索适用规范号=candidate, 候选来源="同组完整引用", 检索实施日期=since,
+                   确认状态="候选取文，项目适用性另核" if evidence else "仅取文，试验期未确认")
+
+
 def resolve(info, batches):
     """Audit citations independently of lookup copies and model applicability."""
     rows, issues, gaps = [], [], []
-    periods = _periods(info, batches, gaps)
+    periods, clues = _periods(info, batches, gaps)
     projects = _projects(info, batches)
     refs = {}
     for item in info.get("规范号", []):
         raw = item.get("规范编号", "")
-        if citation_absence(raw):
+        missing = citation_absence(raw)
+        if missing and not (item.get("引用ID") and item.get("题名")):
             continue
-        code = citation_code(raw)
+        code = "" if missing else citation_code(raw)
+        if code.endswith("-") and standards.CODE.fullmatch(code[:-1]) and family(code[:-1]) == code[:-1]:
+            code = code[:-1]  # Preserve the incomplete form in 原编号.
         fields = {k: (item.get(k) or "").strip() for k in ("题名", "引用原文", "用途", "栏位", "适用范围")}
+        if isinstance(item.get("引用ID"), str):
+            fields["引用ID"] = item["引用ID"]
         sources = item.get("来源页") or [""]
         for part in ([sources] if isinstance(sources, str) else sources):
             for p in _pages(part):
@@ -720,6 +806,10 @@ def resolve(info, batches):
             evidence = _evidence(schedule, ref["来源页"], scope)
             row = _resolve_row(dict(ref, 适用范围=scope), (history or {}).get(family(code), []),
                                evidence, titles, history is not None)
+            _complete_citations(row, refs.values(), history, evidence)
+            if scope != ref["适用范围"]:
+                row["按项目拆分"] = True
+            row["日期线索"] = [v for p, v in clues.get(group, []) if p in ref["来源页"]]
             rows.append(row)
             issue = _issue(row, evidence)
             if issue:
@@ -730,40 +820,57 @@ def resolve(info, batches):
     return rows, issues, list(dict.fromkeys(gaps))
 
 
+def _decision_only(row):
+    use = row.get("用途", "")
+    return "判定" in use and not re.search(r"方法|(?:试验|检测|检验)依据", use)
+
+
 def search_items(items, lane, rows, pages, batches):
     """Build lookup-only copies. Never transfer one group's amendment to another."""
 
-    def selected(codes, scope, projects):
+    def selected(codes, scope, projects, ids):
         found = []
+        local = [
+            row for row in rows
+            if any(p in row["来源页"] and row["批次"] == batches.get(p, "") for p in scope)
+        ]
+        if ids is not None:
+            local = [row for row in local if row.get("引用ID") in ids]
+            codes = list(dict.fromkeys(row["规范编号"] for row in local))
         for code in codes:
-            relevant = [
-                row
-                for row in rows
-                if row["规范编号"] == code
-                and any(
-                    p in row["来源页"] and row["批次"] == batches.get(p, "")
-                    for p in scope
+            relevant = [row for row in local if row["规范编号"] == code]
+            incomplete = bool(code) and family(code) == code
+            if incomplete:
+                relevant.extend(
+                    row for row in local
+                    if row["规范编号"] != code and family(row["规范编号"]) == code
+                    and row["规范编号"] in standards.retrieval_codes(row.get("引用原文", ""))
                 )
-            ]
             specific = [row for row in relevant if _scope(row.get("适用范围")) in projects]
             if specific:
                 relevant = specific
             elif relevant and projects:
-                # Prose scopes can describe several projects. Don't silently discard
-                # a common edition when a project name isn't a verbatim match.
-                relevant = [row for row in relevant if not _scope(row.get("适用范围"))] or relevant
-            # Respect a clear distinction between method and decision citations.
-            other = "判定" if lane == "A" else "方法"
-            own = "方法" if lane == "A" else "判定"
-            preferred = [row for row in relevant if own in row.get("用途", "")]
-            relevant = preferred or [
-                row for row in relevant if other not in row.get("用途", "")
-            ]
-            if not relevant and any(
-                row["规范编号"] == code and set(row["来源页"]).intersection(scope)
-                for row in rows
-            ):
-                continue
+                common = [row for row in relevant if not _scope(row.get("适用范围"))]
+                if common:
+                    relevant = common
+                elif incomplete or any(
+                    row.get("按项目拆分") or row["核查结果"] in ("编号与题名不符", "跨实施日，项目日期未确定")
+                    for row in relevant
+                ):
+                    continue
+                else:
+                    # The trial itself cites the number. A different object's
+                    # edition cannot validate it or supply a correction.
+                    relevant = [dict(row, 检索适用规范号="", 核查结果="项目范围未匹配",
+                                     候选来源="仅参考项目原引") for row in relevant]
+            if relevant:
+                if lane == "B":
+                    relevant = [r for r in relevant if "方法" not in r.get("用途", "")
+                                or "判定" in r["用途"]]
+                elif not projects:
+                    relevant = [r for r in relevant if not _decision_only(r)]
+                if not relevant:
+                    continue
             # If ② has no evidence (e.g. a catalog outage), keep the explicit
             # cited text available. Never assume the latest edition.
             versions = {
@@ -782,7 +889,7 @@ def search_items(items, lane, rows, pages, batches):
                         "目录版本或替代关系不唯一",
                         "替代日期未取得",
                     )
-                    else code
+                    else row["规范编号"] if incomplete else code
                 )
                 for row in relevant
             } or {code}
@@ -792,11 +899,18 @@ def search_items(items, lane, rows, pages, batches):
                     found.append(target)
                     for row in relevant or [{}]:
                         note = dict(
-                            原引=code, 用途=row.get("用途", ""),
+                            原引=code or row.get("题名", ""), 用途=row.get("用途", ""),
                             项目=row.get("适用范围", ""),
                             版本核查=row.get("核查结果", "版本未核实"),
-                            来源=row.get("候选来源") or "仅参考原引",
+                            来源=("同组完整引用" if incomplete and row.get("规范编号") != code
+                                else row.get("候选来源") or "仅参考原引"),
+                            来源页=row.get("来源页", []), 批次=row.get("批次", ""),
+                            检索方向="方法" if lane == "A" else "判定",
                         )
+                        if row.get("引用ID"):
+                            note["引用ID"] = row["引用ID"]
+                        if lane == "A" and _decision_only(row):
+                            note["待核方法"] = sorted(projects)
                         notes = lookup.setdefault(target, [])
                         if note not in notes:
                             notes.append(note)
@@ -809,7 +923,9 @@ def search_items(items, lane, rows, pages, batches):
             scope = set(item.get("所属页", pages)) & set(pages)
             for trial in item.get("试验项目", []):
                 names = {_scope(trial.get(k)) for k in ("项目名称", "项目ID", "试验方法")} - {""}
-                trial["引用规范"] = selected(standards.trial_codes(trial), scope, names)
+                trial["引用规范"] = selected(
+                    standards.trial_codes(trial), scope, names, trial.get("规范引用ID")
+                )
                 trial["_resolved"] = True
         else:
             refs = [
@@ -820,7 +936,7 @@ def search_items(items, lane, rows, pages, batches):
             names = {_scope(t.get("项目名称")) for t in item.get("检测项目", [])} - {""}
             item["判定依据"] = list(dict.fromkeys(
                 code for name in sorted(names or {""})
-                for code in selected(refs, pages, {name} if name else set())
+                for code in selected(refs, pages, {name} if name else set(), item.get("判定依据引用ID"))
             ))
         item["_editionNotes"] = lookup
     return queries
@@ -929,7 +1045,10 @@ def retrieve(items, lane):
             dest["原文片段"].append(fragment)
             used += size
     if checkpoint.get():
-        checkpoint.get()((deepcopy(list(grouped.values())), [], list(warnings)))
+        partial = deepcopy(grouped)
+        partial_warnings = list(warnings)
+        _annotate(partial, items, lane, partial_warnings)
+        checkpoint.get()((list(partial.values()), [], partial_warnings))
     try:
         fallback = {
             r["原文检索版本"]
@@ -948,6 +1067,18 @@ def retrieve(items, lane):
             grouped[code]["原文片段"].extend(entry["原文片段"])
         else:
             grouped[code] = entry
+    removed = _annotate(grouped, items, lane, gaps)
+    if removed:
+        images = [image for image in images if not any(image[0].startswith(code + " · ") for code in removed)]
+    return (
+        list(grouped.values()),
+        images,
+        list(dict.fromkeys(warnings + gaps)),
+    )
+
+
+def _annotate(grouped, items, lane, gaps):
+    removed = set()
     for item in items:
         for code, notes in item.get("_editionNotes", {}).items():
             if code in grouped:
@@ -955,10 +1086,22 @@ def retrieve(items, lane):
                 for note in notes:
                     if note not in provenance:
                         provenance.append(note)
-    return (
-        list(grouped.values()),
-        images,
-        list(dict.fromkeys(warnings + gaps)),
+    if lane == "A":
+        for code, material in list(grouped.items()):
+            notes = material.get("检索依据", [])
+            if notes and all(n.get("待核方法") for n in notes):
+                topics = {t for n in notes for t in n["待核方法"] if len(t) >= 2}
+                if not any(_method_evidence(block, topics) for block in material["原文片段"]):
+                    gaps.append(code + " 判定依据未取得对应方法或规范性附录")
+                    del grouped[code]
+                    removed.add(code)
+    return removed
+
+
+def _method_evidence(block, topics):
+    text = compact(block.get("出处", "") + block.get("原文", ""))
+    return any(t in text for t in topics) and bool(
+        re.search(r"试验方法|测定方法|规范性附录|附录.{0,8}规范性|公式及条件|试验步骤|试验程序|按下式", text)
     )
 
 
@@ -967,7 +1110,8 @@ def confirmed_applicability(replies, materials, versions, pages):
     scope = set(pages)
     eligible = {}
     for row in versions:
-        if not row.get("检索适用规范号") or not scope.intersection(row["来源页"]):
+        if (not row.get("检索适用规范号") or not scope.intersection(row["来源页"])
+                or row.get("确认状态") == "仅取文，试验期未确认"):
             continue
         code = standards.norm(row["检索适用规范号"])
         eligible.setdefault(code, set()).add(_scope(row.get("适用范围")))

@@ -8,7 +8,7 @@ from psycopg2 import connect, sql
 from psycopg2.extras import RealDictCursor
 from .config import env, BGE, MIL, host_url
 
-DASH = str.maketrans("—－–−﹣", "-----")
+DASH = str.maketrans({ch: "-" for ch in "—－–−﹣‐‑"})
 CODE = re.compile(
     r"(?<![A-Za-z])((?:[A-Z]{2,6}\d{0,2}|[QT])(?:/[A-Z]{1,6})?\s*[A-Z]?\s*\d{1,7}(?:\.\d+)*(?:-\d{4}(?!\d))?)",
     re.I,
