@@ -12,7 +12,7 @@ def packet(stage, data, labels, sizes, urls=None):
         "框架": set(),
         "技术": {"记录试验参数", "方法规范", "_标准图"},
         "核心": {"报告核心数据", "核算结果", "支撑资料", "判定资料", "_标准图"},
-        "结论": {"报告总结论", "已发现问题"},
+        "结论": {"报告总结论", "已发现问题", "明确不符合事实"},
         "分级": {"问题"},
     }
     if set(data) - allowed[role] or (labels and role in ("结论", "分级")):
@@ -199,7 +199,7 @@ def estimate(c, info, pages):
         batches = []
         for number, chunk in enumerate(chunks or [[]], 1):
             body, tokens = packet(stage, {}, {k: "" for k in chunk}, info["imageSizes"])
-            tokens += {"技术": 6000, "核心": 8000, "结论": 1000, "分级": 1000}.get(
+            tokens += {"技术": 6000, "核心": 8000, "结论": 2500, "分级": 1000}.get(
                 role, 0
             )
             batches.append(forecast(c, stage, tokens, chunk, number))

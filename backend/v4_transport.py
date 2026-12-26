@@ -330,7 +330,7 @@ class Client:
         if capacity_alerts:
             snapshot["capacityAlerts"] = capacity_alerts
         if r == "结论":
-            snapshot["inputVersion"] = "conclusion-v2"
+            snapshot["inputVersion"] = "conclusion-v3"
         ticket = self.reserve(need, r, snapshot)
         self.sent.add((r, batch))
         state.update(
