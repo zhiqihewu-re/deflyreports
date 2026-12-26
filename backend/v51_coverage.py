@@ -128,6 +128,8 @@ def execution(a, pages, estimate):
         if not n or any(
             s in msg
             for s in (
+                "组处理异常",
+                "核算结果组装异常",
                 "截断",
                 "回执",
                 "未分发",

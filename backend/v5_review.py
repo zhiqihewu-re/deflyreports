@@ -1,15 +1,49 @@
 """Single-pass review. Only whitelisted projections cross stage boundaries."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import re
 import time
 from collections import defaultdict
 
-from . import model_dispatch
+from . import model_dispatch, conclusion_scope
 from . import v5_sources as sources
 from .v4_contract import SECTIONS
 from .v5_contract import APPLICABILITY_FIELD, EXAMPLES, REPORT_HEADER, REVISION, delivery_field
 from .v5_receipts import record_result
+
+
+CATALOG_SECONDS = 12
+MATERIAL_SECONDS = 15
+
+
+_lookups = ThreadPoolExecutor(max_workers=6, thread_name_prefix="review-sources")
+
+
+async def lookup(seconds, function, *args):
+    partial = [None]
+
+    def load():
+        token = sources.checkpoint.set(lambda snapshot: partial.__setitem__(0, snapshot))
+        try:
+            return function(*args)
+        finally:
+            sources.checkpoint.reset(token)
+
+    future = asyncio.get_running_loop().run_in_executor(_lookups, load)
+    try:
+        return await asyncio.wait_for(future, seconds)
+    except TimeoutError:
+        snapshot = partial[0]
+        if snapshot is None:
+            raise
+        rows, other, warnings = snapshot
+        return rows, other, [*warnings, "检索超时，保留截止前取得的资料"]
+
+
+def propagate(exc):
+    if type(exc).__name__ in ("Stopped", "SourceChanged"):
+        raise exc
 
 
 def project(value, shape, errors, path=""):
@@ -130,7 +164,7 @@ async def review(result, client, save, write):
 
     origins = {}
     project_ids = {}
-    authorized_sources = set()
+    targets = {}
 
     def publish(n, items, group=(), category="", batch=None):
         section = sections[n - 1]
@@ -163,9 +197,11 @@ async def review(result, client, save, write):
                 )
             )
 
+            if n in (1, 2):
+                origins[cards[-1]["opinionId"]] = (n, None)
             if batch is not None:
                 if any(
-                    model_dispatch.outside(ref, authorized_sources)
+                    model_dispatch.outside(ref, set(group))
                     for ref in (pos if isinstance(pos, list) else [pos])
                 ):
                     model_dispatch.missing(
@@ -178,6 +214,7 @@ async def review(result, client, save, write):
                     address = (batch, item.get("项目ID", ""))
                     if (
                         n == 3
+                        and address[1].strip()
                         and batch in project_ids
                         and address[1] not in project_ids[batch]
                     ):
@@ -193,6 +230,18 @@ async def review(result, client, save, write):
                             address if n == 3 else batch,
                         )
 
+    async def isolated(n, role, batch, task):
+        try:
+            return await task
+        except Exception as exc:
+            propagate(exc)
+            fault(n, role, "组处理异常 " + type(exc).__name__, batch)
+            if n == 3:
+                for group in audit["technicalGroups"]:
+                    if group["组"] == batch:
+                        group.update(状态="部分成果或未完成", 结束=time.time())
+            return None
+
     async def ask(n, role, data, pages=(), batch=1):
         if n:
             sections[n - 1]["state"] = "执行中"
@@ -206,8 +255,7 @@ async def review(result, client, save, write):
                 errors.append("截断或回执结构异常")
             audit["completed"].append(dict(role=role, batch=batch))
         except Exception as exc:
-            if type(exc).__name__ in ("Stopped", "SourceChanged"):
-                raise
+            propagate(exc)
             errors.append(
                 str(exc) if isinstance(exc, ValueError) else type(exc).__name__
             )
@@ -258,8 +306,9 @@ async def review(result, client, save, write):
 
     async def retrieve(n, batch, items, lane):
         try:
-            texts, images, gaps = await asyncio.to_thread(sources.retrieve, items, lane)
+            texts, images, gaps = await lookup(MATERIAL_SECONDS, sources.retrieve, items, lane)
         except Exception as exc:
+            propagate(exc)
             texts, images, gaps = [], [], ["检索异常 " + type(exc).__name__]
         audit["sources"].append(
             dict(板块=n, 组=batch, 资料=texts, 缺口=gaps, 规范图=[x[0] for x in images])
@@ -270,10 +319,11 @@ async def review(result, client, save, write):
 
     async def standards():
         try:
-            rows, issues, gaps = await asyncio.to_thread(
-                sources.resolve, frame["规范信息"], batches
-            )
+            info = dict(frame["规范信息"], 记录试验参数=frame["记录试验参数"],
+                        报告核心数据=frame["报告核心数据"])
+            rows, issues, gaps = await lookup(CATALOG_SECONDS, sources.resolve, info, batches)
         except Exception as exc:
+            propagate(exc)
             fault(2, "规范号", "本地核查异常 " + type(exc).__name__)
             finish(2, False)
             return
@@ -295,6 +345,7 @@ async def review(result, client, save, write):
                 reply[APPLICABILITY_FIELD], material, audit["standardRows"], pages
             )
         except Exception as exc:
+            propagate(exc)
             audit.setdefault("deliveryWarnings", []).append(
                 dict(用途=purpose, 组=group, 状态="规范适用取证未取得", 原因=type(exc).__name__)
             )
@@ -321,7 +372,11 @@ async def review(result, client, save, write):
             group[key] = part["简要说明"]
             publish(3, part["问题"], pages, key, i)
         for row in reply["核算结果"]:
-            audit["modelResults"].append(dict(record_result(row), 组=i, 来源页=pages))
+            try:
+                audit["modelResults"].append(dict(record_result(row), 组=i, 来源页=pages))
+            except Exception as exc:
+                propagate(exc)
+                fault(3, "技术", "核算结果组装异常 " + type(exc).__name__, i)
         if not reply["核算结果"]:
             fault(3, "技术", "未取得核算结果", i)
         group.update(
@@ -335,8 +390,13 @@ async def review(result, client, save, write):
         save(result)
 
     async def core(i, d):
-        texts, images = d["material"]
-        data, links = model_dispatch.payload(audit, d)
+        texts, images = d.get("material", ([], []))
+        try:
+            data, links = model_dispatch.payload(audit, d)
+        except Exception as exc:
+            propagate(exc)
+            model_dispatch.missing(audit["modelRouting"], 4, d["id"], "记录对照组装失败")
+            data, links = {"核算结果": []}, {}
         report_data = [
             {k: v for k, v in row.items() if k not in REPORT_HEADER}
             for row in d["core"]
@@ -348,6 +408,7 @@ async def review(result, client, save, write):
             d["pages"],
             i,
         )
+        publish(4, reply["问题"], d["pages"], batch=i)
         if any(
             r["role"] == "核心"
             and r["batch"] == i
@@ -356,9 +417,12 @@ async def review(result, client, save, write):
         ):
             for key, groups in links.items():
                 d[key].extend(dict.fromkeys(groups))
-        publish(4, reply["问题"], d["pages"], batch=i)
         rows = reply["逐项审查"]
         audit["coreRows"].extend(dict(x, 报告组=i, 来源页=d["pages"]) for x in rows)
+        d["facts"] = list(conclusion_scope.facts(
+            d, rows, data.get("核算结果", []),
+            lambda msg: model_dispatch.missing(audit["modelRouting"], 5, d["id"], msg),
+        ))
         save_applicable(reply, texts, d["pages"], "报告判定", i)
         save(result)
 
@@ -382,6 +446,10 @@ async def review(result, client, save, write):
 
     async def conclusion(i, d, summary):
         linked = {(4, d["batch"]), *((3, key) for key in d["issueKeys"])}
+        for idx, _, _ in d["routes"]:
+            if records[idx - 1] and all(targets.get(p) == {d["batch"]} for p in records[idx - 1]):
+                linked.add((3, (idx, "")))
+        linked.update(((1, d["batch"]), (2, d["batch"])))
         prior = [
             conclusion_issue(c, origins[c["opinionId"]])
             for c in cards
@@ -389,7 +457,7 @@ async def review(result, client, save, write):
         ]
         payload = {k: v for k, v in summary.items() if k != "原件位置"}
         answer = await ask(
-            5, "结论", dict(报告总结论=payload, 已发现问题=prior), batch=i
+            5, "结论", dict(报告总结论=payload, 已发现问题=prior, 明确不符合事实=d.get("facts", [])), batch=i
         )
         if answer:
             key, value = next(iter(answer.items()))
@@ -421,12 +489,14 @@ async def review(result, client, save, write):
             for p in r.get("images", [])
             if p in labels
         }
-        authorized_sources.update(pages)
-        audit["页角色"], docs, batches = model_dispatch.assemble(frame, plan, pages)
+        audit["页角色"], docs, batches = model_dispatch.assemble(
+            frame, plan, {p: labels[p] for p in labels if p in pages}
+        )
         for d in docs:
             for (batch, _, _), route in d["routes"].items():
                 project_ids[batch] = route["valid"]
         records = [rec["pages"] for rec in plan["records"]]
+        targets.update(conclusion_scope.page_targets(docs, records))
         params = {i: rec["params"] for i, rec in enumerate(plan["records"], 1)}
         # Keep estimates advisory. After routing, no longer reserve forecast
         # slots for continuation pages merged into a single report.
@@ -439,14 +509,23 @@ async def review(result, client, save, write):
 
         # Only local lookups consume resolved editions. Preserve every original
         # citation for the audit, image review and the model-facing JSON.
-        await standards()
+        await isolated(2, "规范号", 1, standards())
         rows = audit["standardRows"]
+
+        def query(items, lane, scope, batch):
+            try:
+                return sources.search_items(items, lane, rows, scope, batches)
+            except Exception as exc:
+                propagate(exc)
+                fault(3 if lane == "A" else 4, "规范原文", "检索准备异常 " + type(exc).__name__, batch)
+                return []
+
         record_queries = {
-            i: sources.search_items(params[i], "A", rows, pages, batches)
+            i: query(params[i], "A", pages, i)
             for i, pages in enumerate(records, 1)
         }
         report_queries = {
-            i: sources.search_items(d["core"], "B", rows, d["pages"], batches)
+            i: query(d["core"], "B", d["pages"], i)
             for i, d in enumerate(docs, 1)
         }
 
@@ -461,7 +540,7 @@ async def review(result, client, save, write):
         async def work():
             await asyncio.gather(
                 *(
-                    technical(i, p, params[i], record_queries[i])
+                    isolated(3, "技术", i, technical(i, p, params[i], record_queries[i]))
                     for i, p in enumerate(records, 1)
                 )
             )
@@ -470,9 +549,9 @@ async def review(result, client, save, write):
 
         async def reports_work():
             await asyncio.gather(
-                work(), *(criteria(i, d) for i, d in enumerate(docs, 1))
+                work(), *(isolated(4, "规范原文", i, criteria(i, d)) for i, d in enumerate(docs, 1))
             )
-            await asyncio.gather(*(core(i, d) for i, d in enumerate(docs, 1)))
+            await asyncio.gather(*(isolated(4, "核心", i, core(i, d)) for i, d in enumerate(docs, 1)))
             finish(
                 4,
                 any(
@@ -490,9 +569,18 @@ async def review(result, client, save, write):
     if only:
         for row in sections[1:]:
             row["state"] = "未选择"
-        await general()
+        await isolated(1, "通用", 1, general())
     else:
-        await asyncio.gather(general(), pipeline())
+        await asyncio.gather(isolated(1, "通用", 1, general()), isolated(2, "框架", 1, pipeline()))
+        for card in cards:
+            key = card["opinionId"]
+            stage, _ = origins.get(key, (0, None))
+            if stage in (1, 2):
+                target = conclusion_scope.owner(card["original"].get("原件位置"), targets)
+                if target is None:
+                    audit.setdefault("unassignedIssues", []).append(key)
+                else:
+                    origins[key] = (stage, target)
         client.trim_forecast("核心", 0)
         pending = []
         for group, d in enumerate(docs, 1):
@@ -503,7 +591,8 @@ async def review(result, client, save, write):
                 if any(x != d["summary"][0] for x in d["summary"]):
                     continue
             if d["summary"]:
-                pending.append(conclusion(len(pending) + 1, d, d["summary"][0]))
+                batch = len(pending) + 1
+                pending.append(isolated(5, "结论", batch, conclusion(batch, d, d["summary"][0])))
         audit["conclusionBatches"] = len(pending)
         if docs and not pending:
             fault(5, "结论", "无可派发的总结论数据")
@@ -513,9 +602,9 @@ async def review(result, client, save, write):
     cards.sort(key=lambda x: x["opinionId"])
     if cards:
         inputs = [dict(编号=c["opinionId"], 问题结论=c["detail"]) for c in cards]
-        reply = await ask(0, "分级", dict(问题=inputs))
+        reply = await isolated(0, "分级", 1, ask(0, "分级", dict(问题=inputs)))
         by_id = defaultdict(list)
-        for item in reply["分级结果"]:
+        for item in (reply or {}).get("分级结果", []):
             by_id[item["编号"]].append(item["类别"])
         for card in cards:
             kinds = by_id.pop(card["opinionId"], [])

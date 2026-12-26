@@ -1,0 +1,246 @@
+"""Network-free B protocol and multi-document fault regression tests."""
+import asyncio
+import re
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from backend import v5_review as rev, v5_contract as contract, v5_transport as wire
+from backend import studio
+from backend.page_image_cache import SourceChanged
+
+
+def empty(shape):
+    if isinstance(shape, list):
+        return []
+    if isinstance(shape, dict):
+        return {k: empty(v) for k,v in shape.items()}
+    return ""
+
+
+def blank(role):
+    return empty(contract.EXAMPLES[role])
+
+
+def item(role, field):
+    return empty(contract.EXAMPLES[role][field][0])
+
+
+def fixture():
+    frame = blank("框架")
+    for i in (1,2):
+        a, b, t, r = f"{i}.1", f"{i}.2", f"T{i}", f"R{i}"
+        for page, kind in [(a, "试验记录表"), (b, "检测报告")]:
+            frame["文书身份"].append(dict(item("框架","文书身份"), 页ID=page,
+                文书类型=kind, 记录组=t if page==a else "", 报告组=r if page==b else ""))
+        frame["报告核心数据"].append(dict(item("框架","报告核心数据"), 报告组=r, 样品名称="试样"))
+        frame["报告总结论"].append(dict(item("框架","报告总结论"), 报告组=r, 样品名称="试样",
+            原件位置=b, 报告总结论原文="全部合格"))
+        frame["记录试验参数"].append(dict(item("框架","记录试验参数"), 记录组=t, 所属页=[a],
+            试验项目=[dict(项目ID="P",项目名称="水分",试验方法="",引用规范=[],相关参数及条件={})],
+            报告关系=[dict(报告组=r,用途="直接记录",相关项目ID=[],说明="",依据页=[a,b])]))
+    return frame
+
+
+class Mock:
+    pending = {}
+    def __init__(self, **kw):
+        self.requests, self.wire = [], {}
+        self.frame = fixture()
+        self.c = SimpleNamespace(runtime=dict(generalOnly=False))
+        self.plan = dict(estimate=dict(imageScopes={"通用":["1.1","1.2","2.1","2.2"]}))
+        self.__dict__.update(kw)
+
+    def trim_forecast(self,*args):
+        pass
+
+    async def call(self, role, data, labels, batch):
+        key = role, batch
+        assert key not in self.wire
+        self.requests.append(dict(role=role, batch=batch, images=list(labels), sentAt=1, state="已返回"))
+        self.wire[key]=data
+        await asyncio.sleep(0)
+        if key in getattr(self,"fail", ()):
+            raise getattr(self,"exc",RuntimeError)("synthetic")
+        ans = blank(role)
+        if role=="框架":
+            ans=self.frame
+        if role=="通用":
+            ans["问题"]=[dict(问题项="日期",问题说明="日期倒置。",原件位置=["1.2"]),
+                         dict(问题项="跨卷",问题说明="两份编号相同。",原件位置=["1.2","2.2"])]
+        if role=="技术":
+            ans["过程审查"]["问题"]=[dict(项目ID="",问题描述="原值2与3均值应为2.5，填3。",
+                依据="依据专业推理",原件位置=list(labels))]
+            ans["核算结果"]=[dict(item(role,"核算结果"),项目ID="P",试验项目="水分",记录表原值="3%",复算结果="2.5%",原件位置=next(iter(labels)))]
+        if role=="核心":
+            ans["问题"]=[dict(检测项目="强度",问题描述="实测4低于5却判合格。",依据="依据专业推理",原件位置=list(labels))]
+            ans["逐项审查"]=[dict(item(role,"逐项审查"),检测项目="水分",报告实测值="3%",明确不符合事实=[
+                dict(样品="试样",批次="",条件="",值="3",单位="%",值来源="报告原值",位置=next(iter(labels)),
+                     适用要求="≤2%",依据来源="报告自身",原单项判定="不合格")])]
+        if role=="结论":
+            ans={"结论问题":"水分3.0%判不合格与全部合格冲突。核实结论。"}
+        if role=="分级":
+            ans["分级结果"]=[dict(编号=x["编号"],类别="不规范") for x in data["问题"][:-1]]
+            ans["分级结果"]+=ans["分级结果"][:1]
+        return ans,False
+
+
+def simulate(c, resolve=None, retrieve=None):
+    out={"pages":[dict(file=i,page=j) for i in (0,1) for j in (1,2)]}
+    with patch.object(rev.sources, "resolve", side_effect=resolve or ConnectionError()), \
+         patch.object(rev.sources,"retrieve", side_effect=retrieve or TimeoutError()), \
+         patch.object(rev.sources,"confirmed_applicability", side_effect=ValueError()):
+        a=asyncio.run(rev.review(out,c,lambda x:None,lambda *args,**kwargs:None))
+    return a,out["findings"]
+
+
+class TestB(unittest.TestCase):
+    def test_wire(self):
+        roles=["框架","通用","技术","核心","结论","分级"]
+        doc=next((Path(__file__).resolve().parents[1]/"docs").glob("*V5.1.10*六份*")).read_text()
+        blocks=re.findall(r"~~~text\n(.*?)\n~~~",doc.split("## F ｜")[0],re.S)
+        s,t=re.search("D5 首句相应改为“([^”]+)”并约定“([^”]+)”",doc).groups()
+        blocks[4]=s+t+blocks[4].partition("。")[2]
+        self.assertEqual(len(blocks),6)
+        stages=studio.initial()
+        for role,prompt in zip(roles,blocks):
+            stage=dict(stages[role].model_dump(),role=role,supportsThinking=True)
+            msg=wire.packet(stage,{}, {}, {})[0]["messages"]
+            self.assertEqual(msg,[dict(role="system",content=prompt),dict(role="user",content=[])])
+            if role in ("结论","分级"):
+                with self.assertRaises(ValueError):
+                    wire.packet(stage,{}, {"1.1":""},{})
+        with self.assertRaises(ValueError):
+            wire.packet(dict(role="技术"),{"报告核心数据":[]},{},{})
+
+    def test_outage(self):
+        c=Mock()
+        a,f=simulate(c)
+        self.assertEqual({r["role"] for r in c.requests[:2]}, {"通用","框架"})
+        self.assertEqual(len(c.requests),9)
+        self.assertEqual(len(f),8)
+        self.assertEqual([x["kind"] for x in f].count("未分类"),2)
+        self.assertEqual(a["applicableStandards"],[])
+        self.assertEqual([x["images"] for x in c.requests if x["role"]=="核心"],[["1.2"],["2.2"]])
+        for i in (1,2):
+            self.assertEqual(len(c.wire["核心",i]["核算结果"]),1)
+            last=c.wire["结论",i]
+            self.assertEqual(len(last["明确不符合事实"]),1)
+            self.assertEqual(len(last["已发现问题"]),3 if i==1 else 2)
+        self.assertTrue(c.wire["分级",1]["问题"][-1]["问题结论"].endswith("核实结论。"))
+
+    def test_partial(self):
+        c=Mock(fail={("技术",1),("结论",2),("分级",1)})
+        a,f=simulate(c)
+        self.assertTrue(all(x["kind"]=="未分类" for x in f))
+        self.assertEqual(len(f),6)
+        self.assertFalse(c.wire["核心",1]["核算结果"])
+        self.assertTrue(c.wire["核心",2]["核算结果"])
+        self.assertEqual(len(a["conclusions"]),1)
+
+    def test_bad_relation(self):
+        c=Mock()
+        for r in c.frame["记录试验参数"]:
+            r["报告关系"][0]["相关项目ID"]=["bad"]
+        c.frame["记录试验参数"][1]["报告关系"][0]["相关项目ID"].append("P")
+        a,f=simulate(c)
+        self.assertFalse(c.wire["核心",1]["核算结果"])
+        self.assertTrue(c.wire["核心",2]["核算结果"])
+        self.assertEqual(len(f),8)
+        self.assertTrue(a["modelRouting"]["notes"])
+
+    def test_assembly_failure(self):
+        for target, name in [(rev.sources,"search_items"),(rev.model_dispatch,"payload"),(rev,"record_result")]:
+            fn=getattr(target,name)
+            n=[0]
+            def broken(*args):
+                n[0]+=1
+                if n[0]==1:
+                    raise ValueError()
+                return fn(*args)
+            with patch.object(target,name,side_effect=broken):
+                c=Mock()
+                a,f=simulate(c)
+                self.assertEqual(len(f),8)
+                self.assertTrue(c.wire["核心",2]["核算结果"])
+
+    def test_timeout(self):
+        def slow(*args):
+            time.sleep(.04)
+            return [],[],[]
+        with patch.object(rev,"MATERIAL_SECONDS",.005), patch.object(rev,"CATALOG_SECONDS",.005):
+            a,f=simulate(Mock(),slow,slow)
+            self.assertEqual(len(f),8)
+            self.assertTrue(all(x["缺口"] for x in a["sources"]))
+
+    def test_cancel(self):
+        for ex in [asyncio.CancelledError,SourceChanged,type("Stopped",(Exception,),{})]:
+            with self.assertRaises(ex):
+                simulate(Mock(fail={("技术",1)},exc=ex))
+
+    def test_scope(self):
+        c=Mock()
+        c.c.runtime["generalOnly"]=True
+        a,f=simulate(c)
+        self.assertEqual(list(c.wire),[("通用",1),("分级",1)])
+        for name in ("记录组","报告组"):
+            c=Mock()
+            c.frame["文书身份"]=[x for x in c.frame["文书身份"] if x[name]]
+            if name=="报告组":
+                c.frame["记录试验参数"]=[]
+            else:
+                c.frame["报告核心数据"]=c.frame["报告总结论"]=[]
+            a,f=simulate(c)
+            self.assertIn(("技术" if name=="记录组" else "核心",1),c.wire)
+            self.assertNotIn(("技术" if name=="报告组" else "核心",1),c.wire)
+
+
+    def test_no_issues_no_grade(self):
+        class Clean(Mock):
+            async def call(self, role, data, labels, batch):
+                ans, partial = await super().call(role,data,labels,batch)
+                if role=="通用":
+                    ans["问题"]=[]
+                return ans,partial
+        c=Clean()
+        c.c.runtime["generalOnly"]=True
+        a,f=simulate(c)
+        self.assertEqual(list(c.wire),[("通用",1)])
+        self.assertEqual(f,[])
+
+    def test_no_conclusion_or_out_of_scope_fact(self):
+        c=Mock()
+        c.frame["报告总结论"][0]["报告总结论原文"]=""
+        c.frame["报告总结论"][0]["结论附注及限定条件"]="未填写"
+        c.frame["报告核心数据"][1]["样品名称"]="其他样品"
+        a,f=simulate(c,lambda *_:([],[],[]),lambda *_:([],[],[]))
+        self.assertEqual(c.wire["结论",1]["报告总结论"]["报告总结论原文"],"")
+        self.assertEqual(c.wire["结论",2]["明确不符合事实"],[])
+
+    def test_missing_page(self):
+        c=Mock()
+        c.plan["estimate"]["unreadable"]=["1.1 转图失败"]
+        c.plan["estimate"]["imageScopes"]["通用"].remove("1.1")
+        a,f=simulate(c)
+        self.assertEqual(a["未取到页"][0]["页"],"1.1")
+        self.assertTrue(all("1.1" not in r["images"] for r in c.requests))
+        self.assertIn(("核心",1), c.wire)
+        self.assertIn(("技术",1), c.wire)
+
+    def test_resolved_program_issue_only_reaches_one_report(self):
+        c=Mock()
+        simulate(c,lambda *_:([],[dict(问题描述="试验时尚未实施",原件位置=["2.2"])],[]))
+        for i in (1,2):
+            matches=[x for x in c.wire["结论",i]["已发现问题"] if x["问题描述"]=="试验时尚未实施"]
+            self.assertEqual(len(matches),i-1)
+
+    def test_timeout_cannot_change_sent_data(self):
+        def partial():
+            rev.sources.checkpoint.get()((["已取证"], [], []))
+            time.sleep(.08)
+            return ["迟到"], [], []
+        rows, _, gaps=asyncio.run(rev.lookup(.03,partial))
+        self.assertEqual(rows,["已取证"])
+        self.assertIn("超时",gaps[0])
