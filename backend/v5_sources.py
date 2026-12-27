@@ -714,7 +714,8 @@ def _complete_citations(row, refs, history, evidence):
     if not code or code != family(code) or not standards.CODE.fullmatch(code):
         return
     matches = [
-        r for r in refs if r["规范编号"] != code and family(r["规范编号"]) == code
+        r for r in refs if r.get("项目引用有效", True)
+        and r["规范编号"] != code and family(r["规范编号"]) == code
         and r["规范编号"] in standards.retrieval_codes(r["引用原文"])
         and (not _scope(r["适用范围"]) or _scope(r["适用范围"]) == _scope(row["适用范围"]))
     ]
@@ -756,6 +757,8 @@ def resolve(info, batches):
         fields = {k: (item.get(k) or "").strip() for k in ("题名", "引用原文", "用途", "栏位", "适用范围")}
         if isinstance(item.get("引用ID"), str):
             fields["引用ID"] = item["引用ID"]
+        if item.get("项目引用有效") is False:
+            fields["项目引用有效"] = False
         sources = item.get("来源页") or [""]
         for part in ([sources] if isinstance(sources, str) else sources):
             for p in _pages(part):
@@ -806,7 +809,8 @@ def search_items(items, lane, rows, pages, batches):
         found = []
         local = [
             row for row in rows
-            if any(p in row["来源页"] and row["批次"] == batches.get(p, "") for p in scope)
+            if row.get("项目引用有效", True)
+            and any(p in row["来源页"] and row["批次"] == batches.get(p, "") for p in scope)
         ]
         if ids is not None:
             local = [row for row in local if row.get("引用ID") in ids]
@@ -868,8 +872,11 @@ def search_items(items, lane, rows, pages, batches):
     for item in queries:
         lookup = {}
         if lane == "A":
-            scope = set(item.get("所属页", pages)) & set(pages)
+            local_pages = set(item.get("所属页", pages)) & set(pages)
             for trial in item.get("试验项目", []):
+                # An explicit ID may point to the common header on another page
+                # in this very record. Legacy free-text lookups stay page-local.
+                scope = pages if "规范引用ID" in trial else local_pages
                 names = {_scope(trial.get(k)) for k in ("项目名称", "项目ID", "试验方法")} - {""}
                 trial["引用规范"] = selected(
                     standards.trial_codes(trial), scope, names, trial.get("规范引用ID")

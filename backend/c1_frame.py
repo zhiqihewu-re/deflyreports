@@ -97,6 +97,11 @@ def _standards(info, owners, gaps):
             gaps.append(label + " 编号与题名均缺失")
             continue
         index[key] = (groups.pop(), [p.get("规范编号") or text for p in parts])
+    # Keep the original ID for audit even if the definition cannot bind a project.
+    # A valid multi-code cell is split only after uniqueness has been established.
+    for row in kept:
+        if "引用ID" in row and (not _id(row["引用ID"]) or row["引用ID"] not in index):
+            row["项目引用有效"] = False
     info["规范号"] = kept
     return index
 

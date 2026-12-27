@@ -88,7 +88,7 @@ def manifest(job, *, require_export=True):
     audit = display.publication_audit({k: a[k] for k in allowed if k in a})
     frame = (a.get("sectionOutputs") or {}).get("框架-1")
     summaries = frame.get("报告总结论") if isinstance(frame, dict) else None
-    originals = summaries if isinstance(summaries, list) and summaries else display.rows(a.get("reportSummaries"))
+    originals = display.rows(a.get("reportSummaries", summaries))
     audit["reportSummaries"] = [
         {
             k: v

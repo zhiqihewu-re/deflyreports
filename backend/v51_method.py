@@ -17,16 +17,20 @@ def _flat(s):
     ).casefold()
 
 
-def _trials(items):
+def _trials(items, *, include_contents=False):
     result = defaultdict(list)
     for item in items:
         for t in item.get("试验项目", []):
             topic = t.get("项目名称", "").strip()
             method = t.get("试验方法", "").strip()
+            names = [topic]
+            if include_contents:
+                names.extend(t.get("测定内容", []))
             for code in trial_codes(t):
-                key = (topic, method)
-                if topic and key not in result[code]:
-                    result[code].append(key)
+                for name in names:
+                    key = (name.strip(), method)
+                    if key[0] and key not in result[code]:
+                        result[code].append(key)
     return result
 
 
@@ -59,7 +63,7 @@ def _direct(topic, value):
 
 def prioritize(code, blocks, items):
     """Original numbered bodies only; include associated clauses, never a second edition."""
-    trials = _trials(items).get(norm(code), [])
+    trials = _trials(items, include_contents=True).get(norm(code), [])
     if not trials:
         return []
     headings, bodies = section_layout(blocks)
