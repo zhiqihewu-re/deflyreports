@@ -48,6 +48,20 @@ class DeliveryTests(unittest.TestCase):
         current = display.dispatch_rows(dict(dispatch=dict(reports=[report])))[0]["detail"]
         self.assertIn("直接记录 1，支撑记录 2，用途未确认 3", current)
 
+    def test_core_and_historical_originals(self):
+        for legacy in (False, True):
+            job = synthetic()
+            audit = job.result["professionalReview"]
+            original = dict(报告编号="BG-7", 报告总结论原文="符合要求", 结论附注及限定条件="仅限送检样品")
+            if legacy:
+                audit.pop("reportSummaries")
+                audit["sectionOutputs"] = {"框架-1": {"报告总结论": [original]}}
+            else:
+                audit["reportSummaries"] = [original]
+            row, = workbench.manifest(job)["report"]["originals"]
+            self.assertEqual(row["content"], "符合要求")
+            self.assertEqual(row["conditions"], "仅限送检样品")
+
     def test_source_fields(self):
         job = synthetic()
         before = deepcopy(job.result)

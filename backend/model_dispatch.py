@@ -99,20 +99,18 @@ def _identities(frame, plan, pages):
 
 
 def _report_data(frame, plan, reports):
-    for name, field, n in (("报告核心数据", "core", 4), ("报告总结论", "summary", 5)):
-        for idx, row in enumerate(frame[name], 1):
-            src = f"{name} {idx}"
-            key = row.get("报告组")
-            d = reports.get(key) if _id(key) else None
-            if not d:
-                missing(plan, n, src, f"未转发，报告组缺失或无对应报告页 {key}")
-                continue
-            d[field].append({k: v for k, v in row.items() if k != "报告组"})
-            refs = ([item.get("来源页") for item in row.get("检测项目", [])]
-                    if field == "core" else [row.get("原件位置")])
-            for ref in refs:
-                if outside(ref, d["pages"]):
-                    missing(plan, n, src, f"位置在组外，保留原文 {ref}")
+    for idx, row in enumerate(frame["报告核心数据"], 1):
+        src = f"报告核心数据 {idx}"
+        key = row.get("报告组")
+        d = reports.get(key) if _id(key) else None
+        if not d:
+            missing(plan, 4, src, f"未转发，报告组缺失或无对应报告页 {key}")
+            continue
+        d["core"].append({k: v for k, v in row.items() if k != "报告组"})
+        for item in row.get("检测项目", []):
+            ref = item.get("来源页")
+            if outside(ref, d["pages"]):
+                missing(plan, 4, src, f"位置在组外，保留原文 {ref}")
 
 
 def _record_data(frame, plan, records):

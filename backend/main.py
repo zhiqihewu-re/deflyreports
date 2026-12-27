@@ -245,7 +245,8 @@ def board(
         # Match public report identity only. Do not search hidden model payloads.
         needle=q.strip().casefold()
         matches=[]
-        identities=Job.result["professionalReview"]["sectionOutputs"]["框架-1"]["报告总结论"]
+        audit = Job.result["professionalReview"]
+        identities = func.coalesce(audit["sectionOutputs"]["框架-1"]["报告总结论"], audit["reportSummaries"])
         for record in s.execute(select(Job.id,Job.created,identities).where(visible)):
             key,_,rows=record
             if needle in display.number(record).casefold():

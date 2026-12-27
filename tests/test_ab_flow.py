@@ -36,8 +36,6 @@ def fixture():
             frame["文书身份"].append(dict(item("框架","文书身份"), 页ID=page,
                 文书类型=kind, 审查归属=[dict(角色="记录",组号=t) if page==a else dict(角色="报告",组号=r)]))
         frame["报告核心数据"].append(dict(item("框架","报告核心数据"), 报告组=r, 样品名称="试样"))
-        frame["报告总结论"].append(dict(item("框架","报告总结论"), 报告组=r, 样品名称="试样",
-            原件位置=b, 报告总结论原文="全部合格"))
         frame["记录试验参数"].append(dict(item("框架","记录试验参数"), 记录组=t, 所属页=[a],
             试验项目=[dict(项目ID="P",项目名称="水分",试验方法="",规范引用ID=[],相关参数及条件={})],
             报告关系=[dict(报告组=r,用途="直接记录",适用项目=["全组"],说明="",依据页=[a,b])]))
@@ -75,6 +73,8 @@ class Mock:
                 依据="依据专业推理",原件位置=list(labels))]
             ans["核算结果"]=[dict(item(role,"核算结果"),项目ID="P",试验项目="水分",记录表原值="3%",复算结果="2.5%",原件位置=next(iter(labels)))]
         if role=="核心":
+            ans["报告总结论"] = [dict(item(role, "报告总结论"), 样品名称="试样",
+                报告编号=f"BG-{batch}", 原件位置=next(iter(labels)), 报告总结论原文="全部合格")]
             ans["问题"]=[dict(检测项目="强度",子项名称="",问题描述="实测4低于5却判合格。",依据="依据专业推理",原件位置=list(labels))]
             ans["逐项审查"]=[dict(item(role,"逐项审查"),检测项目="水分",报告实测值="3%",明确不符合事实=[
                 dict(样品="试样",批次="",条件="",值="3",单位="%",值来源="报告原值",位置=next(iter(labels)),
@@ -124,6 +124,13 @@ class TestB(unittest.TestCase):
         a,f=simulate(c)
         self.assertEqual({r["role"] for r in c.requests[:2]}, {"通用","框架"})
         self.assertEqual(len(c.requests),9)
+        self.assertEqual(c.wire["通用", 1], {})
+        self.assertEqual([r["images"] for r in c.requests if r["role"] == "通用"],
+                         [["1.1", "1.2", "2.1", "2.2"]])
+        self.assertTrue(all(not r["images"] for r in c.requests if r["role"] in ("结论", "分级")))
+        general = c.wire["分级", 1]["问题"][0]
+        self.assertEqual((general["问题项"], general["问题结论"], general["原件位置"]),
+                         ("日期", "日期倒置。", ["1.2"]))
         self.assertEqual(len(f),8)
         self.assertEqual([x["kind"] for x in f].count("未分类"),2)
         self.assertEqual(a["applicableStandards"],[])
@@ -136,6 +143,23 @@ class TestB(unittest.TestCase):
         self.assertEqual([x["编号"] for x in c.wire["分级",1]["问题"]],
                          [x["opinionId"] for x in f if not x["opinionId"].startswith("V51-5")])
         self.assertEqual([x["kind"] for x in f[-2:]], ["不规范", "不规范"])
+
+    def test_summary_from_core_only(self):
+        self.assertNotIn("报告总结论", contract.EXAMPLES["框架"])
+        self.assertNotIn("报告总结论", contract.PROMPTS["框架"])
+        c = Mock()
+        audit, _ = simulate(c)
+        for i in (1, 2):
+            original = c.wire["结论", i]["报告总结论"]
+            self.assertEqual(original["报告编号"], f"BG-{i}")
+            self.assertEqual(original, audit["reportSummaries"][i-1])
+            self.assertEqual(original, audit["sectionOutputs"][f"核心-{i}"]["报告总结论"][0])
+        c = Mock(fail={("核心", 1)})
+        audit, _ = simulate(c)
+        self.assertEqual(len(audit["reportSummaries"]), 1)
+        self.assertEqual(c.wire["结论", 1]["报告总结论"]["报告编号"], "BG-2")
+        self.assertNotIn(("结论", 2), c.wire)
+        self.assertTrue(any("总结论提取未取得" in str(e) for e in audit["errors"]))
 
     def test_conclusion_fixed_schema_and_scope(self):
         stage = dict(studio.initial()["结论"].model_dump(), role="结论", supportsThinking=True)
@@ -199,7 +223,10 @@ class TestB(unittest.TestCase):
             async def call(self, role, data, labels, batch):
                 reply, partial = await super().call(role, data, labels, batch)
                 if role in ("通用", "技术", "核心"):
-                    reply = blank(role)
+                    if role == "核心":
+                        reply["问题"] = []
+                    else:
+                        reply = blank(role)
                 if role == "结论":
                     reply["问题类别"] = self.kind
                 return reply, partial
@@ -272,7 +299,7 @@ class TestB(unittest.TestCase):
             if name=="报告组":
                 c.frame["记录试验参数"]=[]
             else:
-                c.frame["报告核心数据"]=c.frame["报告总结论"]=[]
+                c.frame["报告核心数据"]=[]
             a,f=simulate(c)
             self.assertIn(("技术" if name=="记录组" else "核心",1),c.wire)
             self.assertNotIn(("技术" if name=="报告组" else "核心",1),c.wire)
@@ -292,12 +319,23 @@ class TestB(unittest.TestCase):
         self.assertEqual(f,[])
 
     def test_no_conclusion_or_out_of_scope_fact(self):
-        c=Mock()
-        c.frame["报告总结论"][0]["报告总结论原文"]=""
-        c.frame["报告总结论"][0]["结论附注及限定条件"]="未填写"
+        class Originals(Mock):
+            async def call(self, role, data, labels, batch):
+                reply, partial = await super().call(role, data, labels, batch)
+                if role == "核心":
+                    rows = reply["报告总结论"]
+                    if batch == 1:
+                        rows[0].update(报告总结论原文="", 结论附注及限定条件="未填写")
+                    else:
+                        rows.append(dict(rows[0], 报告总结论原文="限于送检样品"))
+                return reply, partial
+        c = Originals()
         c.frame["报告核心数据"][1]["样品名称"]="其他样品"
         a,f=simulate(c,lambda *_:([],[],[]),lambda *_:([],[],[]))
         self.assertEqual(c.wire["结论",1]["报告总结论"]["报告总结论原文"],"")
+        self.assertEqual(c.wire["结论",1]["报告总结论"]["结论附注及限定条件"], "未填写")
+        self.assertEqual(c.wire["结论",2]["报告总结论"], a["reportSummaries"][1:])
+        self.assertEqual(len(a["reportSummaries"]), 3)
         self.assertEqual(len(c.wire["结论",2]["逐项审查"][0]["明确不符合事实"]),1)
 
     def test_missing_page(self):

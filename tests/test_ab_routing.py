@@ -108,8 +108,8 @@ class Routing(unittest.TestCase):
         plan = routing.ledger()
         _, docs, _ = routing.assemble(f, plan, {"1.1", "1.2", "2.1", "3.1"})
         self.assertEqual(docs[0]["core"][0]["检测项目"], f["报告核心数据"][0]["检测项目"])
-        self.assertEqual(docs[0]["summary"][0]["原件位置"], "页ID 3.1 结论")
-        self.assertTrue(docs[1]["summary"])
+        # Legacy frame summaries cannot supply the current conclusion request.
+        self.assertEqual([d["summary"] for d in docs], [[], []])
         self.assertEqual(f["规范信息"]["规范号"][0]["来源页"], ["1.1", "9.2"])
         self.assertEqual(f["规范信息"]["规范号"][0]["题名"], "甲")
         self.assertEqual(f["规范信息"]["试验日期"][0]["适用范围"], "抗折")
