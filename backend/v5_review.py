@@ -289,10 +289,13 @@ async def review(result, client, save, write):
         audit["sectionOutputs"][f"{role}-{batch}"] = answer
         if role == "结论":
             clean = {}
-            if (set(answer) == set(EXAMPLES[role]) and type(answer["存在问题"]) is bool
-                    and isinstance(answer["审查意见"], str) and answer["审查意见"].strip()):
-                clean["结论问题" if answer["存在问题"] else "结论说明"] = answer["审查意见"]
-            else:
+            issue = answer.get("存在问题")
+            opinion = answer.get("审查意见")
+            kind = answer.get("问题类别")
+            if type(issue) is bool and isinstance(opinion, str) and opinion.strip():
+                clean = dict(存在问题=issue, 审查意见=opinion, 问题类别=kind)
+            if (not clean or set(answer) != set(EXAMPLES[role])
+                    or (kind not in ("不规范", "其他") if issue else kind != "")):
                 errors.append("结论回执格式异常，保留原答")
         else:
             clean = project(answer, EXAMPLES[role], errors)
@@ -454,7 +457,9 @@ async def review(result, client, save, write):
             k: "、".join(dict.fromkeys(x[k] for x in summary if x[k]))
             for k in ("报告编号", "样品名称", "原件位置")
         }
-        for key, value in answer.items():
+        if answer:
+            value = answer["审查意见"]
+            key = "结论问题" if answer["存在问题"] else "结论说明"
             audit["conclusions"].append(
                 dict(
                     报告编号=source["报告编号"],
@@ -470,6 +475,8 @@ async def review(result, client, save, write):
                 publish(
                     5, [dict(问题描述=value, 原件位置=source["原件位置"])], d["pages"], batch=i
                 )
+                if answer["问题类别"] in ("不规范", "其他"):
+                    cards[-1].update(kind=answer["问题类别"], classification="llm")
         save(result)
 
     async def pipeline():
@@ -559,7 +566,26 @@ async def review(result, client, save, write):
             key=lambda x: (x["用途"], x["组"], x["规范编号"], x["出处"])
         )
 
+    async def classify(prior):
+        inputs = [
+            dict(编号=c["opinionId"], 问题结论=c["detail"], 板块=c["section"],
+                 **{k: v for k, v in c["original"].items()
+                    if k in ("问题项", "检测项目", "子项名称", "项目ID", "依据", "原件位置")})
+            for c in prior
+        ]
+        reply = await isolated(0, "分级", 1, ask(0, "分级", dict(问题=inputs)))
+        by_id = defaultdict(list)
+        for item in (reply or {}).get("分级结果", []):
+            by_id[item["编号"]].append(item["类别"])
+        for card in prior:
+            kinds = by_id.pop(card["opinionId"], [])
+            if len(kinds) == 1 and kinds[0] in ("虚假", "不实", "不规范", "其他"):
+                card.update(kind=kinds[0], classification="llm")
+        if by_id or any(card["classification"] != "llm" for card in prior):
+            fault(0, "分级", "分级编号缺失、重复、多余或类别无效")
+
     frame, records, batches, docs = {}, [], {}, []
+    pending = []
     if only:
         for row in sections[1:]:
             row["state"] = "未选择"
@@ -567,7 +593,6 @@ async def review(result, client, save, write):
     else:
         await asyncio.gather(isolated(1, "通用", 1, general()), isolated(2, "框架", 1, pipeline()))
         client.trim_forecast("核心", 0)
-        pending = []
         for group, d in enumerate(docs, 1):
             if not d["summary"]:
                 fault(5, "结论", "报告总结论提取未取得", group)
@@ -579,30 +604,20 @@ async def review(result, client, save, write):
         audit["conclusionBatches"] = len(pending)
         if docs and not pending:
             fault(5, "结论", "无可派发的总结论数据")
-        await asyncio.gather(*pending)
+    # Capture only pre-conclusion cards before either concurrent task can publish.
+    prior = sorted(cards, key=lambda card: card["opinionId"])
+    audit["classificationRequested"] = bool(prior)
+    if prior:
+        pending.insert(0, classify(prior))
+    else:
+        client.trim_forecast("分级", 0)
+    await asyncio.gather(*pending)
+    if not only:
         finish(5, bool(audit["conclusions"]))
     client.trim_forecast("结论", 0)
     cards.sort(key=lambda x: x["opinionId"])
     if cards:
-        inputs = [
-            dict(编号=c["opinionId"], 问题结论=c["detail"], 板块=c["section"],
-                 **{k: v for k, v in c["original"].items()
-                    if k in ("问题项", "检测项目", "子项名称", "项目ID", "依据", "原件位置")})
-            for c in cards
-        ]
-        reply = await isolated(0, "分级", 1, ask(0, "分级", dict(问题=inputs)))
-        by_id = defaultdict(list)
-        for item in (reply or {}).get("分级结果", []):
-            by_id[item["编号"]].append(item["类别"])
-        for card in cards:
-            kinds = by_id.pop(card["opinionId"], [])
-            if len(kinds) == 1 and kinds[0] in ("虚假", "不实", "不规范", "其他"):
-                card.update(kind=kinds[0], classification="llm")
-        audit["classificationFallback"] = any(
-            c["classification"] != "llm" for c in cards
-        )
-        if by_id or audit["classificationFallback"]:
-            fault(0, "分级", "分级编号缺失、重复、多余或类别无效")
+        audit["classificationFallback"] = any(c["classification"] != "llm" for c in cards)
         audit["classificationStatus"] = (
             "部分或全部未完成" if audit["classificationFallback"] else "已完成"
         )

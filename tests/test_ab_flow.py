@@ -80,7 +80,7 @@ class Mock:
                 dict(样品="试样",批次="",条件="",值="3",单位="%",值来源="报告原值",位置=next(iter(labels)),
                      适用要求="≤2%",依据来源="报告自身",原单项判定="不合格")])]
         if role=="结论":
-            ans={"存在问题":True,"审查意见":"水分3.0%判不合格与全部合格冲突。核实结论。"}
+            ans={"存在问题":True,"问题类别":"不规范","审查意见":"水分3.0%判不合格与全部合格冲突。核实结论。"}
         if role=="分级":
             ans["分级结果"]=[dict(编号=x["编号"],类别="不规范") for x in data["问题"][:-1]]
             ans["分级结果"]+=ans["分级结果"][:1]
@@ -133,12 +133,15 @@ class TestB(unittest.TestCase):
             last=c.wire["结论",i]
             self.assertEqual(len(last["逐项审查"][0]["明确不符合事实"]),1)
             self.assertEqual(len(last["已发现问题"]),1)
-        self.assertTrue(c.wire["分级",1]["问题"][-1]["问题结论"].endswith("核实结论。"))
+        self.assertEqual([x["编号"] for x in c.wire["分级",1]["问题"]],
+                         [x["opinionId"] for x in f if not x["opinionId"].startswith("V51-5")])
+        self.assertEqual([x["kind"] for x in f[-2:]], ["不规范", "不规范"])
 
     def test_conclusion_fixed_schema_and_scope(self):
         stage = dict(studio.initial()["结论"].model_dump(), role="结论", supportsThinking=True)
         schema = wire.packet(stage, {}, {}, {})[0]["response_format"]["json_schema"]["schema"]
-        self.assertEqual(schema["required"], ["存在问题", "审查意见"])
+        self.assertEqual(schema["required"], ["存在问题", "审查意见", "问题类别"])
+        self.assertEqual(schema["properties"]["问题类别"]["enum"], ["不规范", "其他", ""])
         self.assertEqual(schema["properties"]["存在问题"]["type"], "boolean")
         self.assertEqual(schema["properties"]["审查意见"]["type"], "string")
         self.assertFalse(schema["additionalProperties"])
@@ -162,7 +165,7 @@ class TestB(unittest.TestCase):
                     reply = self.responses[batch - 1]
                 return reply, partial
 
-        good = {"存在问题": False, "审查意见": "未发现明显问题。"}
+        good = {"存在问题": False, "问题类别": "", "审查意见": "未发现明显问题。"}
         for bad in ({"存在问题": "false", "审查意见": "原答"}, {"存在问题": True, "审查意见": " "},
                     {"审查意见": "缺字段"}, {"结论说明": "旧格式"}):
             c = Trial(responses=[good, bad])
@@ -172,10 +175,47 @@ class TestB(unittest.TestCase):
             self.assertEqual([x["类型"] for x in audit["conclusions"]], ["结论说明"])
             self.assertFalse(any(x["编号"].startswith("V51-5-") for x in c.wire["分级", 1]["问题"]))
 
+    def test_tail_parallel_and_direct_classification(self):
+        class Parallel(Mock):
+            async def call(self, role, data, labels, batch):
+                if role in self.gates:
+                    self.gates[role].set()
+                    await asyncio.wait_for(self.gates["结论" if role == "分级" else "分级"].wait(), 1)
+                reply, partial = await super().call(role, data, labels, batch)
+                if role == "结论":
+                    reply["问题类别"] = "其他"
+                return reply, partial
+        c = Parallel(gates={role: asyncio.Event() for role in ("分级", "结论")})
+        audit, cards = simulate(c)
+        self.assertEqual([card["kind"] for card in cards[-2:]], ["其他", "其他"])
+        self.assertEqual(len(c.wire["分级", 1]["问题"]), 6)
+        self.assertEqual(len(audit["conclusions"]), 2)
+        stages = [dict(role=r, batches=[dict(seconds=s)]) for r,s in (("核心", 2), ("结论", 5), ("分级", 3))]
+        self.assertEqual(wire.wall_seconds(stages, 2), 7)
+        self.assertEqual(wire.wall_seconds(stages, 1), 10)
+
+    def test_only_conclusion_and_invalid_grade(self):
+        class Solo(Mock):
+            async def call(self, role, data, labels, batch):
+                reply, partial = await super().call(role, data, labels, batch)
+                if role in ("通用", "技术", "核心"):
+                    reply = blank(role)
+                if role == "结论":
+                    reply["问题类别"] = self.kind
+                return reply, partial
+        for kind in ("其他", "虚假", ""):
+            c = Solo(kind=kind)
+            audit, cards = simulate(c)
+            self.assertNotIn(("分级", 1), c.wire)
+            self.assertFalse(audit["classificationRequested"])
+            self.assertEqual(audit["classificationFallback"], kind != "其他")
+            self.assertEqual([x["kind"] for x in cards], ["其他" if kind=="其他" else "未分类"]*2)
+
     def test_partial(self):
         c=Mock(fail={("技术",1),("结论",2),("分级",1)})
         a,f=simulate(c)
-        self.assertTrue(all(x["kind"]=="未分类" for x in f))
+        self.assertTrue(all(x["kind"]=="未分类" for x in f[:-1]))
+        self.assertEqual(f[-1]["kind"], "不规范")
         self.assertEqual(len(f),6)
         self.assertFalse(c.wire["核心",1]["核算结果"])
         self.assertTrue(c.wire["核心",2]["核算结果"])

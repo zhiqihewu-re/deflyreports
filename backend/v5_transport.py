@@ -173,8 +173,8 @@ def wall_seconds(rows, capacity):
     extraction = submit("框架", 0)
     records = submit("技术", extraction)
     reports = submit("核心", records)
-    conclusions = submit("结论", max(general, reports))
-    return submit("分级", conclusions)
+    ready = max(general, reports)
+    return max(submit("分级", ready), submit("结论", ready))
 
 
 def estimate(c, info, pages):
@@ -286,5 +286,5 @@ def estimate(c, info, pages):
         measurementOnly=v4_meter.measuring(c),
         budgetPolicy="advisory-v1",
         warnings=warnings,
-        assumptions="低端只计首批请求。高端按可用页分别估计记录组和报告份数，所有可用页在两个阶段均预留估算空间。实际按独立文书合并续页，每份报告分别核对，只有正式问题才分级。区间仅供参考。",
+        assumptions="低端只计首批请求。高端按可用页分别估计记录组和报告份数，所有可用页在两个阶段均预留估算空间。实际按独立文书合并续页，每份报告分别核对，①③④有正式问题时统一分级，⑤并行核对并自行分类。区间仅供参考。",
     )

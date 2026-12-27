@@ -78,7 +78,7 @@ def execution(a, pages, estimate):
             note(out, row["section"], "pending", row["source"] + " · " + row["reason"])
         for i in range(1, a["conclusionBatches"] + 1):
             expected["结论", i] = set()
-    if a["classificationStatus"] != "无正式问题，未派发":
+    if a.get("classificationRequested", a["classificationStatus"] != "无正式问题，未派发"):
         expected["分级", 1] = set()
     for key in requests.keys() | completed:
         expected.setdefault(key, set())

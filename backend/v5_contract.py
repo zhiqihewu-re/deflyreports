@@ -155,7 +155,7 @@ EXAMPLES = {
         "问题": [{"检测项目": "", "子项名称": "", "问题描述": "", "依据": "", "原件位置": ""}],
         APPLICABILITY_FIELD: [APPLICABLE_STANDARD],
     },
-    "结论": {"存在问题": False, "审查意见": ""},
+    "结论": {"存在问题": False, "审查意见": "", "问题类别": ""},
     "分级": {"分级结果": [{"编号": "", "类别": ""}]},
 }
 
@@ -188,6 +188,8 @@ def parameters(stage):
     role = stage["role"]
     fields = EXAMPLES[role]
     shape = schema(fields)
+    if role == "结论":
+        shape["properties"]["问题类别"]["enum"] = ["不规范", "其他", ""]
     if role == "核心":
         facts = shape["properties"]["逐项审查"]["items"]["properties"]["明确不符合事实"]
         facts["items"]["properties"]["值来源"]["enum"] = ["报告原值", "记录原值", "复算值"]
