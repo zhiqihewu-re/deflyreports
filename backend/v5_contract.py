@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 REVISION = "V5.1.12-ReviewEvidence"
+TEXT_MODEL = "deepseek-v4.1-flash-1214"
 PROMPTS = json.loads(Path(__file__).with_name("v51_prompts.json").read_bytes())
 REPORT_HEADER = ("工程名称", "委托单位")
 APPLICABILITY_FIELD = "正确适用规范"
@@ -277,6 +278,6 @@ def parameters(stage):
         result["max_tokens"] = stage["outputLimit"]
     if stage.get("supportsThinking"):
         result["enable_thinking"] = stage["thinking"]
-        if stage["thinking"]:
+        if stage["thinking"] and stage["model"] != TEXT_MODEL:
             result["thinking_budget"] = stage["reasoning"]
     return result

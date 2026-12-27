@@ -235,7 +235,7 @@ def estimate(c, info, pages):
             dict(batches[0], **total(batches))
             | dict(
                 role=role,
-                model=c.model,
+                model=stage["model"],
                 batches=batches,
                 capacityAdvisory=stage.get("capacityAdvisory", []),
                 parameters={

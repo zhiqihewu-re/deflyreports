@@ -562,9 +562,11 @@ def prepare(options, who):
             Job.plan["estimate"]["url"].as_string()==cfg.url,
             Job.plan["estimate"]["measurementOnly"].as_boolean()==measuring(cfg)
         ).order_by(Job.ended.desc()).limit(12)
+        stage_models = {stage["role"]: stage["model"] for stage in cfg.runtime["stages"]}
         samples={}
         for usage in s.scalars(select(Event.more["usage"]).where(Event.job.in_(recent))):
-            if isinstance(usage,dict) and usage.get("reusable") and usage.get("seconds",0)>0:
+            if (isinstance(usage,dict) and usage.get("reusable") and usage.get("seconds",0)>0
+                    and usage.get("model") == stage_models.get(usage.get("role"))):
                 samples.setdefault(usage["role"],[]).append(usage["seconds"])
         cfg.runtime["durations"]={role:ceil(median(xs)) for role,xs in samples.items()}
         if opt.autoSize:

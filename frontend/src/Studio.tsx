@@ -359,7 +359,7 @@ function Editor({ initial, settings: personal, platform, prefs }) {
                 ) : (
                   <>
                     <small>
-                      只读预览 · {c.model} · 无额外全局提示或技能
+                      只读预览 · {active?.parameters?.model ?? c.model} · 无额外全局提示或技能
                     </small>
                     {active ? (
                       <>

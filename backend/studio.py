@@ -150,13 +150,24 @@ def stored(c):
 
 def current(d):
     from .v4_contract import MODEL
+    from .v5_contract import TEXT_MODEL
 
     stages = initial()
+    # The tested Beijing deployment supports both models on the same endpoint.
+    host = urlsplit(d.url).hostname or ""
+    mixed = auto_capacity(d) and (
+        host == "dashscope.aliyuncs.com" or host.endswith(".cn-beijing.maas.aliyuncs.com")
+    )
     thinking = d.provider == "qwen" or (
         d.provider == "auto" and d.model == MODEL and (not d.url or bailian(d.url))
     )
     for role, stage in stages.items():
-        stage.model = d.model
+        if mixed and role in ("结论", "分级"):
+            stage.model = TEXT_MODEL
+            # Conservative peak rates for estimates, independent of the primary model.
+            stage.inputPrice, stage.outputPrice = 2, 8
+        else:
+            stage.model = d.model
         if not thinking:
             stage.thinking = False
             stage.reasoning = 0
@@ -289,8 +300,8 @@ def compile_plan(c, opt):
             if direct and not manual and row[key] == Stage.model_fields[key].default
         ]
         row.update(
-            inputPrice=d.inputPrice,
-            outputPrice=d.outputPrice,
+            inputPrice=stage.inputPrice or d.inputPrice,
+            outputPrice=stage.outputPrice or d.outputPrice,
             capabilitySource=capability_source(row),
         )
         stages.append(row)

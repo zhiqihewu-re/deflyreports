@@ -316,7 +316,7 @@ class Client:
             ],
             "gaps": list(gaps),
             "parameters": {k: v for k, v in body.items() if k != "messages"},
-            "model": self.c.model,
+            "model": body["model"],
             "signature": signature,
             "estimatedInput": ip,
             "timeout": timeout,
@@ -454,7 +454,7 @@ class Client:
                     "cost": studio.cost(self.c, i, o, s),
                     "requests": 1,
                     "seconds": round(time.monotonic() - start, 3),
-                    "model": self.c.model,
+                    "model": body["model"],
                     "images": list(labels),
                     "estimatedInput": ip,
                     "structured": not broken,
@@ -500,7 +500,7 @@ class Client:
                 ]
                 hard = (
                     1_000_000
-                    if self.c.model == "qwen3.8-flash" and bailian(self.c.url)
+                    if body["model"] == "qwen3.8-flash" and bailian(self.c.url)
                     else s["contextWindow"]
                 )
                 receipt["reusable"] = bool(
