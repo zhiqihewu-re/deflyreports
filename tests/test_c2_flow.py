@@ -30,11 +30,13 @@ class Flow(unittest.TestCase):
         audit, cards = simulate(client)
         self.assertEqual(sum(c["section"] == cards[0]["section"] for c in cards), 5)
         first, second = [json.dumps(client.wire["结论", n], ensure_ascii=False) for n in (1, 2)]
-        self.assertIn("仅标题", second)
-        self.assertNotIn("仅标题", first)
-        self.assertEqual(first.count("重复"), 2)
-        self.assertNotIn("重复", second)
-        self.assertNotIn("跨卷", first + second)
+        for title in ("仅标题", "重复", "跨卷"):
+            self.assertNotIn(title, first + second)
+        graded = client.wire["分级", 1]["问题"]
+        for title, count in (("仅标题", 1), ("重复", 2), ("跨卷", 1)):
+            ids = [c["opinionId"] for c in cards if c["original"].get("问题项") == title]
+            self.assertEqual(len(ids), count)
+            self.assertEqual(ids, [r["编号"] for r in graded if r.get("问题项") == title])
 
     def test_conflict_and_partial(self):
         log = {}

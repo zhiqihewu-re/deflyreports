@@ -80,7 +80,7 @@ class Mock:
                 dict(样品="试样",批次="",条件="",值="3",单位="%",值来源="报告原值",位置=next(iter(labels)),
                      适用要求="≤2%",依据来源="报告自身",原单项判定="不合格")])]
         if role=="结论":
-            ans={"结论问题":"水分3.0%判不合格与全部合格冲突。核实结论。"}
+            ans={"存在问题":True,"审查意见":"水分3.0%判不合格与全部合格冲突。核实结论。"}
         if role=="分级":
             ans["分级结果"]=[dict(编号=x["编号"],类别="不规范") for x in data["问题"][:-1]]
             ans["分级结果"]+=ans["分级结果"][:1]
@@ -131,9 +131,46 @@ class TestB(unittest.TestCase):
         for i in (1,2):
             self.assertEqual(len(c.wire["核心",i]["核算结果"]),1)
             last=c.wire["结论",i]
-            self.assertEqual(len(last["明确不符合事实"]),1)
-            self.assertEqual(len(last["已发现问题"]),3 if i==1 else 2)
+            self.assertEqual(len(last["逐项审查"][0]["明确不符合事实"]),1)
+            self.assertEqual(len(last["已发现问题"]),1)
         self.assertTrue(c.wire["分级",1]["问题"][-1]["问题结论"].endswith("核实结论。"))
+
+    def test_conclusion_fixed_schema_and_scope(self):
+        stage = dict(studio.initial()["结论"].model_dump(), role="结论", supportsThinking=True)
+        schema = wire.packet(stage, {}, {}, {})[0]["response_format"]["json_schema"]["schema"]
+        self.assertEqual(schema["required"], ["存在问题", "审查意见"])
+        self.assertEqual(schema["properties"]["存在问题"]["type"], "boolean")
+        self.assertEqual(schema["properties"]["审查意见"]["type"], "string")
+        self.assertFalse(schema["additionalProperties"])
+        c = Mock()
+        audit, cards = simulate(c)
+        for i in (1, 2):
+            body = c.wire["结论", i]
+            self.assertEqual(set(body), {"报告总结论", "逐项审查", "已发现问题"})
+            row, = body["逐项审查"]
+            self.assertEqual(row["明确不符合事实"][0]["位置"], f"{i}.2")
+            self.assertEqual(set(row), {"检测项目", "报告实测值", "明确不符合事实"})
+            self.assertEqual(body["已发现问题"], [dict(
+                编号=f"V51-4-{i:03}", 检测项目="强度", 问题描述="实测4低于5却判合格。")])
+        self.assertEqual(sorted(x["sourceBatch"] for x in cards if x["opinionId"].startswith("V51-5-")), [1, 2])
+
+    def test_conclusion_false_and_invalid_are_distinct(self):
+        class Trial(Mock):
+            async def call(self, role, data, labels, batch):
+                reply, partial = await super().call(role, data, labels, batch)
+                if role == "结论":
+                    reply = self.responses[batch - 1]
+                return reply, partial
+
+        good = {"存在问题": False, "审查意见": "未发现明显问题。"}
+        for bad in ({"存在问题": "false", "审查意见": "原答"}, {"存在问题": True, "审查意见": " "},
+                    {"审查意见": "缺字段"}, {"结论说明": "旧格式"}):
+            c = Trial(responses=[good, bad])
+            audit, cards = simulate(c)
+            self.assertEqual(audit["sectionOutputs"]["结论-2"], bad)
+            self.assertTrue(any(x["stage"] == "结论" and x["batch"] == 2 for x in audit["errors"]))
+            self.assertEqual([x["类型"] for x in audit["conclusions"]], ["结论说明"])
+            self.assertFalse(any(x["编号"].startswith("V51-5-") for x in c.wire["分级", 1]["问题"]))
 
     def test_partial(self):
         c=Mock(fail={("技术",1),("结论",2),("分级",1)})
@@ -221,7 +258,7 @@ class TestB(unittest.TestCase):
         c.frame["报告核心数据"][1]["样品名称"]="其他样品"
         a,f=simulate(c,lambda *_:([],[],[]),lambda *_:([],[],[]))
         self.assertEqual(c.wire["结论",1]["报告总结论"]["报告总结论原文"],"")
-        self.assertEqual(len(c.wire["结论",2]["明确不符合事实"]),1)
+        self.assertEqual(len(c.wire["结论",2]["逐项审查"][0]["明确不符合事实"]),1)
 
     def test_missing_page(self):
         c=Mock()

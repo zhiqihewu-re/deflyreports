@@ -6,7 +6,7 @@ import re
 import time
 from collections import defaultdict
 
-from . import model_dispatch, conclusion_scope
+from . import model_dispatch
 from . import v5_sources as sources
 from .v4_contract import SECTIONS
 from .v5_contract import APPLICABILITY_FIELD, EXAMPLES, REPORT_HEADER, REVISION, delivery_field
@@ -200,9 +200,6 @@ async def review(result, client, save, write):
         )
         fault(1, "通用", description)
 
-    origins = {}
-    issue_targets = {}
-
     def publish(n, items, group=(), category="", batch=None):
         section = sections[n - 1]
         for ordinal, item in enumerate(items, 1):
@@ -235,9 +232,6 @@ async def review(result, client, save, write):
                     scope=list(group),
                 )
             )
-
-            address = (batch, item.get("项目ID", "")) if n == 3 else batch
-            origins[cards[-1]["opinionId"]] = (n, address)
 
     async def isolated(n, role, batch, task):
         try:
@@ -294,13 +288,12 @@ async def review(result, client, save, write):
             answer = {}
         audit["sectionOutputs"][f"{role}-{batch}"] = answer
         if role == "结论":
-            clean = {
-                k: v
-                for k, v in answer.items()
-                if k in EXAMPLES[role] and isinstance(v, str) and v.strip()
-            }
-            if len(clean) != 1 or len(answer) != 1:
-                errors.append("未取得唯一结论字段，保留原答")
+            clean = {}
+            if (set(answer) == set(EXAMPLES[role]) and type(answer["存在问题"]) is bool
+                    and isinstance(answer["审查意见"], str) and answer["审查意见"].strip()):
+                clean["结论问题" if answer["存在问题"] else "结论说明"] = answer["审查意见"]
+            else:
+                errors.append("结论回执格式异常，保留原答")
         else:
             clean = project(answer, EXAMPLES[role], errors)
         for msg in dict.fromkeys(errors):
@@ -437,37 +430,25 @@ async def review(result, client, save, write):
                 d[key].extend(dict.fromkeys(groups))
         rows = reply["逐项审查"]
         audit["coreRows"].extend(dict(x, 报告组=i, 来源页=d["pages"]) for x in rows)
-        d["facts"] = list(conclusion_scope.facts(
-            d, rows, data.get("核算结果", []),
-            lambda msg: model_dispatch.missing(audit["modelRouting"], 5, d["id"], msg),
-        ))
         save_applicable(reply, texts, d["pages"], "报告判定", i)
         save(result)
 
-    def conclusion_issue(card, origin):
-        # Preserve source values, including location arrays. Display references
-        # may contain fallback pages and must never substitute for the reply.
-        raw = card["original"]
-        row = dict(
-            编号=card["opinionId"], 板块=card["section"], 问题描述=card["detail"]
-        )
-        if origin[0] == 3:
-            row["记录组"] = origin[1][0]
-            if card["category"]:
-                row["审查类别"] = card["category"]
-        for key in ("项目ID", "检测项目", "子项名称", "问题项", "问题说明", "依据", "原件位置"):
-            value = raw.get(key)
-            values = value if isinstance(value, list) else [value]
-            if any(isinstance(v, str) and v.strip() for v in values):
-                row[key] = value
-        return row
-
     async def conclusion(i, d, summary):
-        prior = [conclusion_issue(c, origins[c["opinionId"]]) for c in cards
-                 if d["batch"] in issue_targets.get(c["opinionId"], ())]
         payload = summary[0] if len(summary) == 1 else summary
+        fields = ("检测项目", "子项名称", "报告实测值", "记录原值", "复算结果",
+                  "实测符合性", "单项判定", "错录核对", "明确不符合事实")
+        rows = [{k: row[k] for k in fields if row.get(k)}
+                for row in audit["coreRows"] if row["报告组"] == d["batch"]]
+        prior = []
+        for card in cards:
+            if card["section"] != sections[3]["section"] or card["sourceBatch"] != d["batch"]:
+                continue
+            raw = card["original"]
+            prior.append(dict(编号=card["opinionId"], **{
+                k: raw[k] for k in ("检测项目", "子项名称", "问题描述") if raw.get(k)
+            }))
         answer = await ask(
-            5, "结论", dict(报告总结论=payload, 已发现问题=prior, 明确不符合事实=d.get("facts", [])), batch=i
+            5, "结论", dict(报告总结论=payload, 逐项审查=rows, 已发现问题=prior), batch=i
         )
         source = summary[0] if len(summary) == 1 else {
             k: "、".join(dict.fromkeys(x[k] for x in summary if x[k]))
@@ -487,7 +468,7 @@ async def review(result, client, save, write):
             )
             if key == "结论问题":
                 publish(
-                    5, [dict(问题描述=value, 原件位置=source["原件位置"])], d["pages"]
+                    5, [dict(问题描述=value, 原件位置=source["原件位置"])], d["pages"], batch=i
                 )
         save(result)
 
@@ -585,20 +566,6 @@ async def review(result, client, save, write):
         await isolated(1, "通用", 1, general())
     else:
         await asyncio.gather(isolated(1, "通用", 1, general()), isolated(2, "框架", 1, pipeline()))
-        for card in cards:
-            key = card["opinionId"]
-            stage, _ = origins.get(key, (0, None))
-            if stage == 1:
-                dest = conclusion_scope.reports(card["original"], docs)
-            elif stage == 3:
-                dest = {doc["batch"] for doc in docs if conclusion_scope.includes(doc, origins[key][1])}
-            elif stage == 4:
-                dest = {origins[key][1]}
-            else:
-                continue
-            issue_targets[key] = dest
-            if not dest:
-                audit.setdefault("unassignedIssues", []).append(key)
         client.trim_forecast("核心", 0)
         pending = []
         for group, d in enumerate(docs, 1):
