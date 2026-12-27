@@ -87,7 +87,7 @@ def decode(raw, diagnostics=None):
                     {"path": list(path), "field": key, "values": versions}
                 )
             if all(isinstance(x, list) for x in versions) and key not in (
-                "适用项目", "关联报告页", "审查归属", "相关项目ID"
+                "适用项目", "审查归属", "相关项目ID"
             ):
                 result[key] = [item for x in versions for item in x]
             elif key in ("问题项", "问题说明", "问题描述", "依据", "结论问题", "结论说明") and all(

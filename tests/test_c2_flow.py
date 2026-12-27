@@ -17,15 +17,30 @@ class Edge(Mock):
         if role == "通用":
             answer["问题"].extend([
                 {},
-                dict(问题项="仅标题", 问题说明="", 原件位置=["2.2"], 关联报告页=["2.2"]),
-                dict(问题项="重复", 问题说明="甲", 原件位置=["2.2"], 关联报告页=["1.2"]),
-                dict(问题项="重复", 问题说明="甲", 原件位置=["2.2"], 关联报告页=["1.2"]),
+                dict(问题项="仅标题", 问题说明="", 原件位置=["2.2"]),
+                dict(问题项="重复", 问题说明="甲", 原件位置=["2.2"]),
+                dict(问题项="重复", 问题说明="甲", 原件位置=["2.2"]),
             ])
         return answer, partial
 
 
 class Flow(unittest.TestCase):
-    def test_explicit_address_and_multiplicity(self):
+    def test_general_baseline(self):
+        from hashlib import sha256
+        from backend import v4_images, v5_contract
+
+        prompt = v5_contract.PROMPTS["通用"]
+        self.assertEqual(sha256(prompt.encode()).hexdigest(),
+                         "602f411923f062682e6d136894ef3a5286f890db2f141b2a833cc8fb49efa657")
+        self.assertEqual(v4_images.PAGE_SIZE, 1800)
+        stage = studio.initial()["通用"].model_dump()
+        stage.update(role="通用", supportsThinking=True)
+        params = v5_contract.parameters(stage)
+        self.assertTrue(params["enable_thinking"])
+        self.assertEqual(params["thinking_budget"], 1536)
+        self.assertNotIn("top_p", params)
+
+    def test_general_without_report_address_and_multiplicity(self):
         client = Edge()
         audit, cards = simulate(client)
         self.assertEqual(sum(c["section"] == cards[0]["section"] for c in cards), 5)
@@ -38,12 +53,19 @@ class Flow(unittest.TestCase):
             self.assertEqual(len(ids), count)
             self.assertEqual(ids, [r["编号"] for r in graded if r.get("问题项") == title])
 
+    def test_general_issue_fields(self):
+        from backend import v5_contract
+        item = v5_contract.schema(v5_contract.EXAMPLES["通用"])["properties"]["问题"]["items"]
+        fields = {"问题项", "问题说明", "原件位置"}
+        self.assertEqual(set(item["properties"]), fields)
+        self.assertEqual(set(item["required"]), fields)
+
     def test_conflict_and_partial(self):
         log = {}
         reply, broken = wire.decode(
-            '{"问题":[{"关联报告页":["1.2"],"关联报告页":["2.2"]}],"问题":[{"问题项":"保留"}]}', log)
+            '{"问题":[{"相关项目ID":["1.2"],"相关项目ID":["2.2"]}],"问题":[{"问题项":"保留"}]}', log)
         self.assertTrue(broken)
-        self.assertIsNone(reply["问题"][0]["关联报告页"])
+        self.assertIsNone(reply["问题"][0]["相关项目ID"])
         self.assertEqual(reply["问题"][1]["问题项"], "保留")
         self.assertEqual(len(log["duplicateFields"]), 2)
         reply, broken = wire.decode('{"问题":[{"问题项":"完整"},{"问题项":"断')

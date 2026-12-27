@@ -75,14 +75,6 @@ class Transfer(unittest.TestCase):
         data, _ = model_dispatch.payload(audit, docs[0])
         self.assertEqual([r["项目ID"] for r in data["核算结果"]], ["Q"])
 
-    def test_explicit_address_and_no_prose(self):
-        _, docs = assemble()
-        for pages, expected in [(["全卷"], {1, 2}), (["2.2"], {2}), (["2.1", "2.2"], {1, 2}),
-                                (["1.1"], set()), ([], set()), (["全卷", "2.1"], set())]:
-            card = dict(关联报告页=pages, 原件位置=["2.1"], 问题说明="2.2")
-            self.assertEqual(conclusion_scope.reports(card, docs), expected)
-        self.assertEqual(conclusion_scope.reports(dict(原件位置=["2.2"]), docs), set())
-
     def test_facts_and_original_values_are_not_validated(self):
         for raw in ("", "原件空白", "未取得", "不可辨认", "—", " 0.000 "):
             row = dict(记录表原值=raw)

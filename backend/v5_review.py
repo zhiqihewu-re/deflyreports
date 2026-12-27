@@ -52,7 +52,6 @@ LEGACY_FIELDS = {
     "结果条件": ("试件", "龄期", "测次", "条件"),
     "规范引用ID": ("引用规范",),
     "判定依据引用ID": ("判定依据",),
-    "关联报告页": (),
 }
 
 
@@ -71,7 +70,7 @@ def project(value, shape, errors, path=""):
                     if path.endswith("/问题"):
                         import json
                         items.append({"问题描述": x if isinstance(x, str) else json.dumps(x, ensure_ascii=False)})
-                    elif path.endswith(("/适用项目", "/关联报告页", "/相关项目ID")):
+                    elif path.endswith(("/适用项目", "/相关项目ID")):
                         # Invalid subset must never expand to the whole group.
                         items.append("")
             return items

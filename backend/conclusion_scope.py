@@ -29,23 +29,6 @@ def owner(positions, targets):
     return next(iter(batches)) if len(batches) == 1 else None
 
 
-def reports(original, docs):
-    """① may identify several reports independently of extraction."""
-    pages = original.get("关联报告页")
-    if not isinstance(pages, list) or not pages:
-        return set()
-    if pages == ["全卷"]:
-        return {doc["batch"] for doc in docs}
-    if "全卷" in pages:
-        return set()
-    result = set()
-    for page in pages:
-        targets = [doc["batch"] for doc in docs if page in doc["pages"]]
-        if len(targets) == 1:
-            result.add(targets[0])
-    return result
-
-
 def includes(doc, address):
     """Group-wide statements need explicit whole-group scope."""
     i, project = address
