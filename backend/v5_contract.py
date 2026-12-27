@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-REVISION = "V5.1.11-DocumentGroups"
+REVISION = "V5.1.12-ReviewEvidence"
 PROMPTS = json.loads(Path(__file__).with_name("v51_prompts.json").read_bytes())
 REPORT_HEADER = ("工程名称", "委托单位")
 APPLICABILITY_FIELD = "正确适用规范"
@@ -90,34 +90,26 @@ EXAMPLES = {
     },
     "通用": {"问题": [{"问题项": "", "问题说明": "", "原件位置": [""]}]},
     "技术": {
-        "样品审查": {
-            "简要说明": "",
-            "问题": [{"项目ID": "", "问题描述": "", "依据": "", "原件位置": [""]}],
-        },
-        "设备审查": {
-            "简要说明": "",
-            "问题": [{"项目ID": "", "问题描述": "", "依据": "", "原件位置": [""]}],
-        },
-        "过程审查": {
-            "简要说明": "",
-            "问题": [{"项目ID": "", "问题描述": "", "依据": "", "原件位置": [""]}],
-        },
-        "参数审查": {
-            "简要说明": "",
-            "问题": [{"项目ID": "", "问题描述": "", "依据": "", "原件位置": [""]}],
-        },
+        "原始填写": [""],
+        "样品审查": {"简要说明": ""},
+        "设备审查": {"简要说明": ""},
+        "过程审查": {"简要说明": ""},
+        "参数审查": {"简要说明": ""},
         "核算结果": [
             {
                 "项目ID": "",
                 "试验项目": "",
+                "对象及测次": "",
                 "子项名称": "",
-                "复算结果": "",
                 "记录表原值": "",
                 "结果条件": [{"条件名称": "", "原文": "", "单位": ""}],
                 "核算说明": "",
+                "复算结果": "",
                 "原件位置": "",
             }
         ],
+        "已排除疑点": [""],
+        "问题": [{"审查维度": "", "项目ID": "", "问题描述": "", "依据": "", "原件位置": [""]}],
         APPLICABILITY_FIELD: [APPLICABLE_STANDARD],
     },
     "核心": {
@@ -130,19 +122,26 @@ EXAMPLES = {
                 "原件位置": "",
             }
         ],
+        "报告基数原文": [""],
+        "记录基数原文": [""],
         "逐项审查": [
             {
                 "检测项目": "",
                 "子项名称": "",
                 "报告技术指标": "",
                 "正确技术要求": "",
+                "指标比较": "",
+                "指标填报": "",
                 "报告实测值": "",
                 "记录原值": "",
-                "复算结果": "",
-                "指标填报": "",
-                "实测符合性": "",
-                "单项判定": "",
                 "错录核对": "",
+                "传递问题": [{"问题描述": "", "依据": "", "原件位置": ""}],
+                "复算结果": "",
+                "报告值比较式": "",
+                "记录及复算比较式": "",
+                "实测符合性": "",
+                "报告原判定": "",
+                "单项判定": "",
                 "明确不符合事实": [{
                     "样品": "", "批次": "", "条件": "", "值": "", "单位": "",
                     "值来源": "", "位置": "", "适用要求": "", "依据来源": "",
@@ -151,7 +150,7 @@ EXAMPLES = {
                 "原件位置": "",
             }
         ],
-        "问题": [{"检测项目": "", "子项名称": "", "问题描述": "", "依据": "", "原件位置": ""}],
+        "指标判定及漏项问题": [{"检测项目": "", "子项名称": "", "问题描述": "", "依据": "", "原件位置": ""}],
         APPLICABILITY_FIELD: [APPLICABLE_STANDARD],
     },
     "结论": {"存在问题": False, "审查意见": "", "问题类别": ""},
@@ -191,6 +190,36 @@ EXAMPLES["框架"] = {
 EXAMPLES["技术"]["核算结果"] = [dict(来源文书ID="", **EXAMPLES["技术"]["核算结果"][0])]
 
 
+TECH_DIMENSIONS = ("样品审查", "设备审查", "过程审查", "参数审查")
+LEGACY_TECH = {
+    **{k: {"简要说明": "", "问题": [{"项目ID": "", "问题描述": "", "依据": "", "原件位置": [""]}]}
+       for k in TECH_DIMENSIONS},
+    **{k: EXAMPLES["技术"][k] for k in ("核算结果", APPLICABILITY_FIELD)},
+}
+
+
+def receipt_shape(role, answer):
+    """Accept archived issues at their original address without changing the wire schema."""
+    if role == "框架" and not {"记录审查组", "报告审查组"}.intersection(answer):
+        return LEGACY_FRAME
+    shape = dict(EXAMPLES[role])
+    if role == "技术":
+        if not {"原始填写", "已排除疑点", "问题"}.intersection(answer):
+            return LEGACY_TECH
+        for key in TECH_DIMENSIONS:
+            if isinstance(answer.get(key), dict) and "问题" in answer[key]:
+                shape[key] = LEGACY_TECH[key]
+    if role == "核心":
+        if "问题" in answer:
+            shape["问题"] = shape["指标判定及漏项问题"]
+            if "指标判定及漏项问题" not in answer:
+                del shape["指标判定及漏项问题"]
+        if "报告基数原文" not in answer:
+            del shape["报告基数原文"]
+            del shape["记录基数原文"]
+    return shape
+
+
 def concurrency():
     try:
         return max(1, int(os.environ.get("METRA_V51_CONCURRENCY", "4")))
@@ -221,6 +250,9 @@ def parameters(stage):
     shape = schema(fields)
     if role == "结论":
         shape["properties"]["问题类别"]["enum"] = ["不规范", "其他", ""]
+    if role == "技术":
+        issue = shape["properties"]["问题"]["items"]["properties"]
+        issue["审查维度"]["enum"] = list(TECH_DIMENSIONS)
     if role == "核心":
         facts = shape["properties"]["逐项审查"]["items"]["properties"]["明确不符合事实"]
         facts["items"]["properties"]["值来源"]["enum"] = ["报告原值", "记录原值", "复算值"]

@@ -119,6 +119,50 @@ class TestB(unittest.TestCase):
         with self.assertRaises(ValueError):
             wire.packet(dict(role="技术"),{"报告核心数据":[]},{},{})
 
+    def test_source_issues_reach_grading_and_conclusion_once(self):
+        class Evidence(Mock):
+            async def call(self, role, data, labels, batch):
+                ans, cached = await super().call(role, data, labels, batch)
+                if role == "技术":
+                    issue, = ans["过程审查"].pop("问题")
+                    ans["问题"] = [dict(issue, 审查维度="过程审查")]
+                    ans["已排除疑点"] = ["正常读数"]
+                    ans["核算结果"][0]["对象及测次"] = "试样甲 第1次"
+                if role == "核心":
+                    ans["指标判定及漏项问题"] = ans.pop("问题")
+                    row, = ans["逐项审查"]
+                    row.update(子项名称="试样甲", 报告值比较式="3≤5", 记录及复算比较式="4≤5",
+                               传递问题=[dict(问题描述="两份原值不同", 依据="原图", 原件位置="1.2")])
+                return ans, cached
+
+        client = Evidence()
+        audit, cards = simulate(client)
+        tech = [c for c in cards if c["opinionId"].startswith("V51-3-")]
+        self.assertEqual([c["category"] for c in tech], ["过程审查"] * 2)
+        for batch in (1, 2):
+            data = client.wire["核心", batch]["核算结果"]
+            self.assertEqual(data[0]["对象及测次"], "试样甲 第1次")
+            sent = client.wire["结论", batch]
+            self.assertEqual([x["问题描述"] for x in sent["已发现问题"]],
+                             ["两份原值不同", "实测4低于5却判合格。"])
+            self.assertEqual(sent["已发现问题"][0]["子项名称"], "试样甲")
+            self.assertNotIn("传递问题", sent["逐项审查"][0])
+            self.assertNotIn("检测项目", audit["sectionOutputs"][f"核心-{batch}"]["逐项审查"][0]["传递问题"][0])
+        texts = [x["问题结论"] for x in client.wire["分级", 1]["问题"]]
+        self.assertEqual(texts.count("两份原值不同"), 2)
+        self.assertNotIn("正常读数", texts)
+
+    def test_archived_issue_locations_and_partial_receipts(self):
+        old = empty(contract.LEGACY_TECH)
+        self.assertEqual(contract.receipt_shape("技术", old), contract.LEGACY_TECH)
+        old_report = dict(报告总结论=[], 逐项审查=[], 问题=[], 正确适用规范=[])
+        self.assertEqual(set(contract.receipt_shape("核心", old_report)), set(old_report))
+        for field in ("传递问题", "指标判定及漏项问题"):
+            errors = []
+            self.assertEqual(rev.project("原答", [{"问题描述": ""}], errors, "/" + field),
+                             [{"问题描述": "原答"}])
+            self.assertTrue(errors)
+
     def test_outage(self):
         c=Mock()
         a,f=simulate(c)

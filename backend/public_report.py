@@ -296,7 +296,16 @@ def project(job, view):
             requirement=text(row.get("正确技术要求")),
             reported=text(row.get("报告实测值")),
             recorded=text(row.get("记录原值")), recalculated=text(row.get("复算结果")),
-            **{field: prose(row.get(label)) for label, field in CORE_CHECKS},
+            indicator=" · ".join(unique(prose(row.get(k)) for k in ("指标填报", "指标比较"))),
+            compliance=" · ".join(filter(None, [
+                prose(row.get("实测符合性")),
+                *[k + " " + prose(row[k]) for k in ("报告值比较式", "记录及复算比较式") if row.get(k)],
+            ])),
+            decision=" · ".join(filter(None, [
+                "报告原判定 " + prose(row["报告原判定"]) if row.get("报告原判定") else "",
+                prose(row.get("单项判定")),
+            ])),
+            transfer=prose(row.get("错录核对")),
             location=location(row.get("原件位置")), issues=[],
         ))
 
@@ -400,7 +409,7 @@ def project(job, view):
                 notes.append(" · ".join(filter(None, [
                     reference or prefix, "来源文书 " + source if source else "",
                     text(calc.get("试验项目")), text(calc.get("子项名称")),
-                    *(text(calc.get(k)) for k in ("试件", "龄期", "测次", "条件")),
+                    *(text(calc.get(k)) for k in ("对象及测次", "试件", "龄期", "测次", "条件")),
                     verbatim(calc.get("结果条件")) if complete else "",
                     "原值 " + original,
                     "复算 " + result_value if result_value else "",

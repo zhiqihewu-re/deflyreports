@@ -7,7 +7,7 @@ import time
 from collections import defaultdict
 
 from . import model_dispatch, document_groups
-from .v5_contract import LEGACY_FRAME
+from .v5_contract import TECH_DIMENSIONS, receipt_shape
 from . import v5_sources as sources
 from .v4_contract import SECTIONS
 from .v5_contract import APPLICABILITY_FIELD, EXAMPLES, REPORT_HEADER, REVISION, delivery_field
@@ -56,7 +56,8 @@ LEGACY_FIELDS = {
 
 
 def project(value, shape, errors, path=""):
-    if path.endswith("/问题") and isinstance(shape, list) and isinstance(value, (str, dict)):
+    issue_list = path.endswith(("/问题", "/传递问题", "/指标判定及漏项问题"))
+    if issue_list and isinstance(shape, list) and isinstance(value, (str, dict)):
         errors.append(path + " 未取得列表，按单条保留")
         value = [value]
     if isinstance(shape, list):
@@ -67,7 +68,7 @@ def project(value, shape, errors, path=""):
                     items.append(project(x, shape[0], errors, path))
                 else:
                     errors.append(path + " 条目格式异常")
-                    if path.endswith("/问题"):
+                    if issue_list:
                         import json
                         items.append({"问题描述": x if isinstance(x, str) else json.dumps(x, ensure_ascii=False)})
                     elif path.endswith(("/适用项目", "/相关项目ID")):
@@ -86,6 +87,12 @@ def project(value, shape, errors, path=""):
             if any(not isinstance(v, str) for v in value.values()):
                 errors.append(path + " 扩展条件格式异常")
             return {k: v for k, v in value.items() if isinstance(v, str)}
+        if path == "/核算结果" and "对象及测次" not in value:
+            shape = {k: v for k, v in shape.items() if k != "对象及测次"}
+        if path == "/逐项审查":
+            # Archived transfers used a single top-level issue list.
+            extra = {"报告原判定", "指标比较", "传递问题", "报告值比较式", "记录及复算比较式"}
+            shape = {k: v for k, v in shape.items() if k not in extra or k in value}
         if path == "/核算结果" and "来源文书ID" not in value:
             shape = {k: v for k, v in shape.items() if k != "来源文书ID"}
         # Retain existing addresses on older receipts without inventing new ones.
@@ -115,7 +122,7 @@ def project(value, shape, errors, path=""):
         result = {}
         parts = tuple(path.strip("/").split("/")) if path else ()
         for key, field in shape.items():
-            raw = value.get(key, "" if key == "项目ID" and path.endswith("/问题") else None)
+            raw = value.get(key, "" if key == "项目ID" and issue_list else None)
             if parts == ("报告核心数据",) and key in REPORT_HEADER:
                 result[key] = raw if isinstance(raw, str) else ""
             else:
@@ -234,7 +241,7 @@ async def review(result, client, save, write):
                     sourceBatch=batch or 1, sourceOrdinal=ordinal,
                     refs=refs,
                     basis=item.get("依据", ""),
-                    category=category,
+                    category=item.get("审查维度", category),
                     kind="未分类",
                     classification="classification_unavailable",
                     original=item,
@@ -307,9 +314,7 @@ async def review(result, client, save, write):
                     or (kind not in ("不规范", "其他") if issue else kind != "")):
                 errors.append("结论回执格式异常，保留原答")
         else:
-            shape = EXAMPLES[role]
-            if role == "框架" and not {"记录审查组", "报告审查组"}.intersection(answer):
-                shape = LEGACY_FRAME
+            shape = receipt_shape(role, answer)
             clean = project(answer, shape, errors)
         for msg in dict.fromkeys(errors):
             fault(n, role, msg, batch)
@@ -393,11 +398,10 @@ async def review(result, client, save, write):
             document_groups.images(rec),
             i,
         )
-        for key, part in reply.items():
-            if key in ("核算结果", APPLICABILITY_FIELD):
-                continue
-            group[key] = part["简要说明"]
-            publish(3, part["问题"], pages, key, i)
+        for key in TECH_DIMENSIONS:
+            group[key] = reply[key]["简要说明"]
+            publish(3, reply[key].get("问题", []), pages, key, i)
+        publish(3, reply.get("问题", []), pages, batch=i)
         origins = defaultdict(list)
         for item in params:
             if item.get("文书ID"):
@@ -443,7 +447,16 @@ async def review(result, client, save, write):
         # The report batch owns the transcription, independent of model-supplied identifiers.
         d["summary"] = reply["报告总结论"]
         audit["reportSummaries"] = [row for doc in docs for row in doc["summary"]]
-        publish(4, reply["问题"], d["pages"], batch=i)
+        # Copy each model-issued finding with its parent row address, including
+        # parallel sources. No value comparison or business filtering here.
+        findings = [
+            dict(item, 检测项目=row["检测项目"], 子项名称=row["子项名称"])
+            for row in reply["逐项审查"]
+            for item in row.get("传递问题", [])
+        ]
+        findings.extend(reply.get("指标判定及漏项问题", []))
+        findings.extend(reply.get("问题", []))
+        publish(4, findings, d["pages"], batch=i)
         if any(
             r["role"] == "核心"
             and r["batch"] == i

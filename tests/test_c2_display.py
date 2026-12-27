@@ -107,6 +107,22 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn("未确认派发 1.4", str(status["pending"]))
         self.assertIn("派发范围不符", str(status["pending"]))
 
+    def test_review_evidence_keeps_sources_in_report(self):
+        job = synthetic()
+        audit = job.result["professionalReview"]
+        audit["回执协议版本"] = v5_contract.REVISION
+        audit["modelResults"][0]["对象及测次"] = "乙组复测"
+        audit["coreRows"] = [dict(报告组=1, 来源页=["1.1"], 检测项目="比例",
+                                  报告原判定="原判甲", 指标比较="要求对照",
+                                  报告值比较式="20/30", 记录及复算比较式="20/31")]
+        report = workbench.manifest(job)["report"]
+        self.assertIn("乙组复测", str(report["technicalNotes"]))
+        row, = report["core"]
+        self.assertEqual(row["indicator"], "要求对照")
+        self.assertIn("原判甲", row["decision"])
+        self.assertIn("报告值比较式 20/30", row["compliance"])
+        self.assertIn("记录及复算比较式 20/31", row["compliance"])
+
     def test_dispatch_categories(self):
         report = dict(id="R", pages=["1.1"], direct=[1], support=[2])
         old = display.dispatch_rows(dict(dispatch=dict(reports=[report])))[0]["detail"]
