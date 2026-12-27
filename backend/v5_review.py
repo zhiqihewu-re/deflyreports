@@ -162,7 +162,6 @@ async def review(result, client, save, write):
         modelResults=[],
         technicalGroups=[],
         sources=[],
-        reportSummaries=[],
         conclusions=[],
         conclusion={},
         classificationStatus="未执行",
@@ -422,12 +421,6 @@ async def review(result, client, save, write):
             d["pages"],
             i,
         )
-        # The report batch owns the transcription, independent of model-supplied identifiers.
-        d["summary"] = reply["报告总结论"]
-        audit["reportSummaries"] = [row for doc in docs for row in doc["summary"]]
-        for row in d["summary"]:
-            if model_dispatch.outside(row["原件位置"], d["pages"]):
-                fault(4, "核心", "总结论位置在本报告页外，保留原文", i)
         publish(4, reply["问题"], d["pages"], batch=i)
         if any(
             r["role"] == "核心"
@@ -508,7 +501,7 @@ async def review(result, client, save, write):
         # Keep estimates advisory. After routing, no longer reserve forecast
         # slots for continuation pages merged into a single report.
         client.trim_forecast("核心", len(docs))
-        client.trim_forecast("结论", len(docs))
+        client.trim_forecast("结论", sum(bool(d["summary"]) for d in docs))
         sections[2]["state"] = "执行中"
         sections[3]["state"] = "等待核算"
         sections[4]["state"] = "等待前序结果"
@@ -599,10 +592,11 @@ async def review(result, client, save, write):
     else:
         await asyncio.gather(isolated(1, "通用", 1, general()), isolated(2, "框架", 1, pipeline()))
         client.trim_forecast("核心", 0)
-        client.trim_forecast("结论", sum(bool(d["summary"]) for d in docs))
         for group, d in enumerate(docs, 1):
             if not d["summary"]:
                 fault(5, "结论", "报告总结论提取未取得", group)
+            if len(d["summary"]) > 1:
+                fault(5, "结论", "同一报告存在重复总结论，保留原答", group)
             if d["summary"]:
                 batch = len(pending) + 1
                 pending.append(isolated(5, "结论", batch, conclusion(batch, d, d["summary"])))

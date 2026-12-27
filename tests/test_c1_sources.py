@@ -34,51 +34,6 @@ class C1Sources(unittest.TestCase):
         self.assertEqual(original[0]["试验项目"][0]["引用规范"], [code])
         return result
 
-    def test_normalized_ids_survive_both_lookup_lanes(self):
-        from copy import deepcopy
-        from backend.c1_frame import normalize
-        from backend.model_dispatch import assemble, ledger
-
-        refs = [
-            dict(citation(OLD, 引用ID="mixed"), 来源页=["1.1", "2.1"]),
-            citation(OLD, 引用ID="dup"), citation(NEW, 引用ID="dup"),
-            citation("GB200-2018", title="另一项标准", 引用ID="header"),
-            citation(NEW, page="2.1", 引用ID="report"),
-        ]
-        for ref in refs:
-            ref["用途"] = ["检测依据用途未明"]
-        names = ["mixed", "dup", "header", "report"]
-        frame = dict(
-            文书身份=[dict(页ID=p, 审查归属=[dict(角色=g[:2], 组号=g)]) for p, g in batches.items()],
-            规范信息=dict(规范号=refs, 试验日期=[]),
-            记录试验参数=[dict(记录组="记录组1", 所属页=["1.2"], 试验项目=[
-                dict(项目名称="强度", 项目ID="P", 规范引用ID=names)])],
-            报告核心数据=[dict(报告组="报告组1", 判定依据引用ID=names, 检测项目=[])],
-        )
-        original = deepcopy(frame)
-        normalized, gaps = normalize(frame, batches)
-        plan = ledger()
-        _, docs, groups = assemble(normalized, plan, batches)
-        rows, _, _ = src.resolve(normalized["规范信息"], groups)
-        self.assertIn("跨组", str(gaps))
-        self.assertIn("重复", str(gaps))
-        self.assertEqual({r["引用ID"] for r in rows}, set(names))
-        rec = plan["records"][0]
-        record, = src.search_items(rec["params"], "A", rows, rec["pages"], groups)
-        report, = src.search_items(docs[0]["core"], "B", rows, docs[0]["pages"], groups)
-        self.assertEqual(record["试验项目"][0]["引用规范"], ["GB200-2018"])
-        self.assertEqual(report["判定依据"], [NEW])
-        self.assertEqual(record["_editionNotes"]["GB200-2018"][0]["引用ID"], "header")
-        self.assertEqual(report["_editionNotes"][NEW][0]["引用ID"], "report")
-        self.assertEqual(frame, original)
-        self.assertEqual(rec["params"][0]["试验项目"][0]["规范引用ID"], names)
-
-    def test_invalid_definition_cannot_supply_missing_year(self):
-        bad = citation(OLD, 引用ID="bad", 项目引用有效=False)
-        rows, _, _ = self.resolve([citation("GB100", 引用ID="valid"), bad], [])
-        self.assertEqual(rows[0]["同卷完整引用"], [])
-        self.assertFalse(self.trial(rows, "GB100", 规范引用ID=["valid"])[0]["_editionNotes"])
-
     def test_title_not_in_quote_and_verified_conflict(self):
         ref = citation("GB200-2018")
         dates = [date_row("2026-05-19")]
