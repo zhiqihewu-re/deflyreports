@@ -154,6 +154,12 @@ def model_profiles(routing):
     reports, sources = [], []
     for group in rows(routing.get("reports")):
         blocks = rows(group.get("core")) + rows(group.get("summary"))
+        # Sample identifiers on reference documents are not report headers.
+        for doc in rows((group.get("context") or {}).get("主审文书")):
+            pages = {p.get("页ID") for p in rows(doc.get("组成页"))}
+            blocks.extend(dict(样品编号=item.get("标识原文")) for item in rows(doc.get("对象标识"))
+                          if item.get("标识名称") == "样品编号" and item.get("来源页") in pages
+                          and item.get("来源页") in group["pages"])
         profile = {}
         for key in _PROFILE_FIELDS.split():
             values = {text(row.get(key)) for row in blocks if text(row.get(key))}
@@ -199,25 +205,33 @@ def dispatch_rows(status):
     dispatch = status.get("dispatch") or {}
     def join(value):
         return "、".join(map(str, value)) if isinstance(value, list) else text(value)
+    def page_detail(group):
+        if not group.get("referencePages"):
+            return ""
+        return "主审页 " + join(group["pages"]) + " · 参考页 " + join(group["referencePages"]) + " · "
     result = []
     for batch, record in enumerate(rows(dispatch.get("records")), 1):
         label = f"记录组 {batch} · " + text(record.get("id"))
         details = []
         for relation in rows(record.get("relations")):
             details.append(" · ".join(
-                key + " " + join(relation[key]) for key in ("报告组","用途","适用项目","关联范围","相关项目ID","说明","依据页")
+                key + " " + join(relation[key]) for key in (
+                    "来源文书ID", "报告组", "用途", "对应范围", "适用项目", "关联范围", "相关项目ID", "说明", "依据页")
                 if relation.get(key)
             ))
-        detail = "模型关系　" + ("；".join(details) or "未指定报告关系")
+        detail = page_detail(record) + "模型关系　" + ("；".join(details) or "未指定报告关系")
         if record.get("remarks"):
-            detail += "。未确认说明　" + join(record["remarks"])
+            remarks = [" · ".join(join(item.get(key)) for key in (
+                "文书ID", "可能关联文书", "关系线索", "依据页", "未确认原因") if item.get(key))
+                if isinstance(item, dict) else text(item) for item in record["remarks"]]
+            detail += "。未确认说明　" + join(remarks)
         result.append(dict(section=3, label=label, pages=record["pages"], detail=detail))
     for batch, report in enumerate(rows(dispatch.get("reports")), 1):
         batches = [name + " " + join(report[k]) for k,name in (("direct","直接记录"),("support","支撑记录"),("uncertain","用途未确认"))
                    if report.get(k)]
+        detail = "已发给核心的核算批次　" + "，".join(batches) if batches else "未记录向核心发送核算结果"
         result.append(dict(section=4, label=f"报告组 {batch} · " + text(report.get("id")), pages=report["pages"],
-                           detail="已发给核心的核算批次　" + "，".join(batches) if batches
-                           else "未记录向核心发送核算结果"))
+                           detail=page_detail(report) + detail))
     for note in rows(dispatch.get("notes")):
         # Standard coverage already prints these verbatim as pending explanations.
         gap = note["source"] + " · " + note["reason"]
@@ -280,7 +294,7 @@ def project(job, data):
     for f in result["findings"]:
         section=next((i for i,s in enumerate(sections,1) if s.get("section")==f.get("section")),0)
         kind=f.get("kind") if f.get("classification")=="llm" and f.get("kind") in delivery.KINDS else "未分类"
-        issues.append(dict(f,sectionNo=section,kind=kind,brief=f.get("detail") if a.get("回执协议版本") == "V5.1.10-C2" else brief(f.get("detail"))))
+        issues.append(dict(f,sectionNo=section,kind=kind,brief=f.get("detail") if a.get("回执协议版本") in review_summary.FULL_RECEIPTS else brief(f.get("detail"))))
     def same_pages(x,y):
         return bool(x and y and set(x)==set(y))
     records=rows(a.get("modelResults"))

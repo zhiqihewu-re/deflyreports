@@ -684,7 +684,9 @@ def product(items):
                 if not re.search(r"-\d{4}$", code):
                     gaps.append(code + " 缺少明确版本")
                 elif item.get("检测项目"):
-                    groups[code].append(item)
+                    scoped = [p for p in item["检测项目"] if "_codes" not in p or code in p["_codes"]]
+                    if scoped:
+                        groups[code].append(dict(item, 检测项目=scoped))
     if not groups:
         return [], list(dict.fromkeys(gaps))
     started = time.monotonic()

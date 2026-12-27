@@ -390,6 +390,7 @@ function Workspace({
       >
         <b>
           {entry.试验项目 || "项目未返回"}　{entry.子项名称}
+          {entry.来源文书ID && <small>来源文书　{entry.来源文书ID}</small>}
           {trace && entry.项目ID && <small>项目 ID　{entry.项目ID}</small>}
         </b>
         <div className="df51-tools">

@@ -4,7 +4,7 @@ import re
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
-from . import display
+from . import display, review_summary
 
 GRADES = ("虚假", "不实", "不规范", "其他", "未分类")
 SECTIONS = ("通用审查", "标准规范审查", "试验过程审查", "核心数据审查", "结论审查")
@@ -109,7 +109,7 @@ def first_sentence(content):
 
 def group_labels(audit, profiles, scope):
     routing = audit.get("modelRouting") or {}
-    frame = (audit.get("sectionOutputs") or {}).get("框架-1") or {}
+    frame = audit.get("dispatchFrame") or (audit.get("sectionOutputs") or {}).get("框架-1") or {}
     identities = display.rows(frame.get("文书身份")) if isinstance(frame, dict) else []
     labels = {}
     for name, key in (("报告", "reports"), ("记录", "records")):
@@ -184,7 +184,7 @@ def complete_issue(item, section, grade, location):
 
 def project(job, view):
     audit = (job.result or {}).get("professionalReview") or {}
-    complete = audit.get("回执协议版本") == C2
+    complete = audit.get("回执协议版本") in review_summary.FULL_RECEIPTS
     current = complete or audit.get("回执协议版本") in ("V5.1.10-B", "V5.1.10-C1.1")
     docs = [dict(name=d["name"], pages=d["pages"], selected=d["selected"]) for d in view["documents"]]
     scope = set(view["scope"])
@@ -395,8 +395,11 @@ def project(job, view):
                 original = (verbatim(raw_value) if complete and raw_value is not None
                             else text(raw_value or calc.get("原值状态")))
                 result_value = (verbatim if complete else text)(calc.get("复算结果"))
+                source = text(calc.get("来源文书ID"))
+                reference = location("", calc.get("来源页"))["text"] if source else ""
                 notes.append(" · ".join(filter(None, [
-                    prefix, text(calc.get("试验项目")), text(calc.get("子项名称")),
+                    reference or prefix, "来源文书 " + source if source else "",
+                    text(calc.get("试验项目")), text(calc.get("子项名称")),
                     *(text(calc.get(k)) for k in ("试件", "龄期", "测次", "条件")),
                     verbatim(calc.get("结果条件")) if complete else "",
                     "原值 " + original,

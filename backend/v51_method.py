@@ -57,6 +57,61 @@ def _direct(topic, value):
     )
 
 
+def method_sections(code, layout, items):
+    """Prioritize named measurements without treating readings as method names."""
+    headings, bodies = layout
+    edition = norm(code)
+    labels = defaultdict(set)
+    branches = defaultdict(set)
+    for item in items:
+        for trial in item.get("试验项目", []):
+            if edition not in trial_codes(trial):
+                continue
+            name = _flat(re.split(r"[（(]", trial.get("项目名称", ""), maxsplit=1)[0])
+            if not name:
+                continue
+            terms = labels[name]
+            if trial.get("试验方法"):
+                branches[name].add(trial["试验方法"])
+            # A column may carry its unit or group/age suffix. These labels
+            # are retrieval hints only, never new projects or method variants.
+            for key in [*trial.get("测定子项", []), *trial.get("相关参数及条件", {})]:
+                label = _flat(re.split(r"[（(_]", key, maxsplit=1)[0])
+                if len(label) >= 2:
+                    terms.add(label)
+
+    roots = defaultdict(list)
+    for i, (_, title) in headings.items():
+        match = re.fullmatch(r"(.+?)(?:的)?(?:测定|试验|检验|检测)方法", _flat(title))
+        if match and match[1] in labels:
+            roots[match[1]].append(i)
+    # A label is only a ranking hint inside a unique method section. A
+    # similarly named step in an alternative method must not be promoted.
+    selected = []
+    for name, matches in roots.items():
+        if len(matches) != 1:
+            continue
+        i = matches[0]
+        prefix = headings[i][0] + "."
+        branch, first, rest = [], [], []
+        j = bodies[i][-1] + 1
+        active = ""
+        while j in headings and headings[j][0].startswith(prefix):
+            number, title = headings[j]
+            stem = re.sub(r"(?:的)?(?:测定|试验|检验|检测)$", "", _flat(title))
+            if any(_matches(m, title) for m in branches[name]):
+                active = number
+            if active and (number == active or number.startswith(active + ".")):
+                branch.append(j)
+            elif stem in labels[name]:
+                first.append(j)
+            else:
+                rest.append(j)
+            j = bodies[j][-1] + 1
+        selected.extend([i, *branch, *first, *rest])
+    return [piece for i in dict.fromkeys(selected) for piece in bodies[i]]
+
+
 def prioritize(code, blocks, items):
     """Original numbered bodies only; include associated clauses, never a second edition."""
     trials = _trials(items).get(norm(code), [])

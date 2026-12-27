@@ -986,7 +986,7 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
                     <small>
                       {options.generalOnly
                         ? "仅通用审查。"
-                        : "技术组按独立记录文书划分。"}
+                        : "同一试验的多份记录可合并审查，参考资料可供多组使用。"}
                       {plan.assumptions ||
                         "有正式问题时另行分级一次，已计入预估。预算仅作提醒。"}
                     </small>

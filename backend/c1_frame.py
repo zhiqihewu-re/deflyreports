@@ -49,7 +49,7 @@ def _standards(info, owners, gaps):
             continue
         level, obj = row.get("适用层级"), row.get("适用对象原文", "")
         if not ((level == "整份文书" and not obj) or
-                (level == "特定对象" and _id(obj)) or level == "未确认"):
+                (level == "特定对象" and (_id(obj) or _id(row.get("适用项目")))) or level == "未确认"):
             gaps.append(f"{p} 日期适用层级与对象不符，仅保留本页线索")
             level = row["适用层级"] = "未确认"
         row["适用范围"] = obj if level == "特定对象" else ""

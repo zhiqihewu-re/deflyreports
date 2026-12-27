@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-REVISION = "V5.1.10-C2"
+REVISION = "V5.1.11-DocumentGroups"
 PROMPTS = json.loads(Path(__file__).with_name("v51_prompts.json").read_bytes())
 REPORT_HEADER = ("工程名称", "委托单位")
 APPLICABILITY_FIELD = "正确适用规范"
@@ -67,7 +67,6 @@ EXAMPLES = {
                     {
                         "报告组": "",
                         "用途": "",
-                        "适用项目": [""],
                         "说明": "",
                         "依据页": [""],
                     }
@@ -80,6 +79,7 @@ EXAMPLES = {
                     {
                         "项目名称": "",
                         "项目ID": "",
+                        "填写证据": "",
                         "试验方法": "",
                         "规范引用ID": [""],
                         "相关参数及条件": {},
@@ -159,6 +159,38 @@ EXAMPLES = {
 }
 
 
+# Retain the old receipt shape for archived responses, never request both formats.
+LEGACY_FRAME = EXAMPLES["框架"]
+REFERENCE = {"文书ID": "", "提供内容": "", "使用对象": "", "依据页": [""]}
+GROUP = {"主审文书": [""], "参考文书": [REFERENCE]}
+REPORT = LEGACY_FRAME["报告核心数据"][0]
+TRIAL = LEGACY_FRAME["记录试验参数"][0]["试验项目"][0]
+INFO = LEGACY_FRAME["规范信息"]
+EXAMPLES["框架"] = {
+    "文书身份": [{
+        "文书ID": "", "文书名称": "", "文书类型": "", "文书编号": "",
+        "组成页": [{"页ID": "", "内容范围": ""}],
+        "对象标识": [{"标识名称": "", "标识原文": "", "来源页": ""}],
+    }],
+    "记录审查组": [{"记录组": "", **GROUP, "组合说明": ""}],
+    "报告审查组": [{
+        "报告组": "", **GROUP,
+        "关联记录": [{"文书ID": "", "用途": "", "对应范围": "", "说明": "", "依据页": [""]}],
+    }],
+    "未确认关联": [{"文书ID": "", "可能关联文书": [""], "关系线索": "", "依据页": [""], "未确认原因": ""}],
+    "规范信息": {
+        "试验日期": [dict(INFO["试验日期"][0], 适用项目="")],
+        "规范号": [dict(INFO["规范号"][0], 适用对象原文="", 条款定位="")],
+    },
+    "报告核心数据": [dict(REPORT, 检测项目=[dict(REPORT["检测项目"][0], 判定依据引用ID=[""])])],
+    "记录试验参数": [{
+        "文书ID": "", "样品名称": "", "规格型号": "", "等级": "", "材料特征": "",
+        "试验项目": [dict(TRIAL, 测定子项=[""])],
+    }],
+}
+EXAMPLES["技术"]["核算结果"] = [dict(来源文书ID="", **EXAMPLES["技术"]["核算结果"][0])]
+
+
 def concurrency():
     try:
         return max(1, int(os.environ.get("METRA_V51_CONCURRENCY", "4")))
@@ -200,17 +232,8 @@ def parameters(stage):
         info["试验日期"]["items"]["properties"]["适用层级"]["enum"] = [
             "整份文书", "特定对象", "未确认"
         ]
-        relation = shape["properties"]["记录试验参数"]["items"]["properties"]["报告关系"]
+        relation = shape["properties"]["报告审查组"]["items"]["properties"]["关联记录"]
         relation["items"]["properties"]["用途"]["enum"] = ["直接记录", "支撑记录", "未确认"]
-        owners = shape["properties"]["文书身份"]["items"]["properties"]["审查归属"]
-        owners["items"]["properties"]["角色"]["enum"] = ["报告", "记录", "其他", "未确认"]
-        for field, keys in (
-            ("文书身份", ("页ID", "文书类型", "文书名称", "文书编号", "关联页", "审查归属")),
-            ("记录试验参数", ("记录文书", "所属页", "样品名称", "试验项目", "记录组", "报告关系", "未确认说明")),
-        ):
-            node = shape["properties"][field]["items"]
-            node["properties"] = {k: node["properties"][k] for k in keys}
-            node["required"] = list(keys)
     result = {
         "model": stage["model"],
         "response_format": {

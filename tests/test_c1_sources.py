@@ -34,6 +34,64 @@ class C1Sources(unittest.TestCase):
         self.assertEqual(original[0]["试验项目"][0]["引用规范"], [code])
         return result
 
+    def test_measurement_columns_do_not_multiply_edition_rows(self):
+        dates = [dict(date_row("2026-05-19", "特定对象", "试件1"), 适用项目="强度")]
+        trials = [dict(所属页=["1.1"], 试验项目=[
+            dict(项目名称="强度", 测定子项=["原始荷载", "时间"], 引用规范=[OLD])])]
+        rows, _, _ = self.resolve([citation(OLD, 引用ID="ref", 适用范围="")], dates, trials)
+        self.assertEqual([r["适用范围"] for r in rows], ["强度"])
+
+    def test_common_reference_on_separate_header_page(self):
+        rows, _, _ = self.resolve([citation(OLD, 引用ID="header"),
+                                   citation(NEW, page="2.1", 引用ID="other")], [])
+        item = dict(所属页=["1.2"], 试验项目=[dict(项目名称="强度", 规范引用ID=["header", "other"])])
+        copy, = src.search_items([item], "A", rows, ["1.1", "1.2"], batches)
+        self.assertEqual(copy["试验项目"][0]["引用规范"], [OLD])
+        self.assertEqual(copy["_editionNotes"][OLD][0]["来源页"], ["1.1"])
+        self.assertNotIn("引用规范", item["试验项目"][0])
+
+    def test_explicit_link_retains_specimen_scope_and_version(self):
+        dates = [date_row("2026-05-19", "特定对象", "试件1")]
+        rows, _, _ = self.resolve([citation(NEW, 引用ID="x", 适用范围="试件1")], dates)
+        query, = self.trial(rows, NEW, 规范引用ID=["x"])
+        self.assertEqual(query["试验项目"][0]["引用规范"], [OLD, NEW])
+        self.assertEqual(query["_editionNotes"][OLD][0]["版本核查"], "试验时尚未实施")
+
+    def test_citation_date_matches_project_and_object_separately(self):
+        refs = [citation("GB100", 引用ID="x", 适用范围="强度", 适用对象原文="试件1", 条款定位="表2")]
+        dates = [dict(date_row(day, "特定对象", specimen), 适用项目=name)
+                 for day, specimen, name in [("2026-05-19", "试件1", "强度"),
+                                             ("2026-06-02", "试件1", "密度"),
+                                             ("2026-06-02", "试件2", "强度")]]
+        rows, _, _ = self.resolve(refs, dates)
+        item, = self.trial(rows, "GB100", 规范引用ID=["x"])
+        self.assertEqual(item["试验项目"][0]["引用规范"], [OLD])
+        self.assertEqual(item["_editionNotes"][OLD][0]["条款定位"], "表2")
+        self.assertEqual(item["_editionNotes"][OLD][0]["适用对象原文"], "试件1")
+        self.assertNotIn("2026-06-02", rows[0]["日期依据"])
+
+    def test_shared_references_only_by_explicit_id_in_same_review(self):
+        rows, _, _ = self.resolve([citation(OLD, 引用ID="x"),
+                                   citation(NEW, page="2.1", 引用ID="y")], [])
+        item = dict(文书ID="D1", 所属页=["1.1"], 试验项目=[dict(项目名称="强度", 规范引用ID=["x"])])
+        query, = src.search_items([item], "A", rows, ["1.1", "2.1"], batches)
+        self.assertEqual(query["试验项目"][0]["引用规范"], [OLD])
+        item["试验项目"][0]["规范引用ID"] = ["y"]
+        query, = src.search_items([item], "A", rows, ["1.1", "2.1"], batches)
+        self.assertEqual(query["试验项目"][0]["引用规范"], [NEW])
+
+    def test_report_item_specific_reference_and_common_fallback(self):
+        rows, _, _ = self.resolve([citation(OLD, 引用ID="x"),
+                                   citation("GB200-2018", title="另一项标准", 引用ID="y")], [])
+        report = dict(判定依据引用ID=["x", "y"], 检测项目=[
+            dict(项目名称="强度", 判定依据引用ID=["x"]),
+            dict(项目名称="密度", 判定依据引用ID=["y"]),
+            dict(项目名称="外观", 判定依据引用ID=[])])
+        q, = src.search_items([report], "B", rows, ["1.1"], batches)
+        self.assertEqual([p["_codes"] for p in q["检测项目"]],
+                         [[OLD], ["GB200-2018"], [OLD, "GB200-2018"]])
+        self.assertNotIn("_codes", report["检测项目"][0])
+
     def test_title_not_in_quote_and_verified_conflict(self):
         ref = citation("GB200-2018")
         dates = [date_row("2026-05-19")]

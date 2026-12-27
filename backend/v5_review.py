@@ -6,7 +6,8 @@ import re
 import time
 from collections import defaultdict
 
-from . import model_dispatch
+from . import model_dispatch, document_groups
+from .v5_contract import LEGACY_FRAME
 from . import v5_sources as sources
 from .v4_contract import SECTIONS
 from .v5_contract import APPLICABILITY_FIELD, EXAMPLES, REPORT_HEADER, REVISION, delivery_field
@@ -48,7 +49,6 @@ def propagate(exc):
 
 LEGACY_FIELDS = {
     "审查归属": ("报告组", "记录组"),
-    "适用项目": ("相关项目ID", "关联范围"),
     "结果条件": ("试件", "龄期", "测次", "条件"),
     "规范引用ID": ("引用规范",),
     "判定依据引用ID": ("判定依据",),
@@ -86,6 +86,8 @@ def project(value, shape, errors, path=""):
             if any(not isinstance(v, str) for v in value.values()):
                 errors.append(path + " 扩展条件格式异常")
             return {k: v for k, v in value.items() if isinstance(v, str)}
+        if path == "/核算结果" and "来源文书ID" not in value:
+            shape = {k: v for k, v in shape.items() if k != "来源文书ID"}
         # Retain existing addresses on older receipts without inventing new ones.
         for key, old in LEGACY_FIELDS.items():
             if key in shape and key not in value and (key == "结果条件" or not old or any(k in value for k in old)):
@@ -94,6 +96,13 @@ def project(value, shape, errors, path=""):
                 for k in old:
                     if k in value:
                         shape[k] = [""] if k in ("引用规范", "判定依据", "相关项目ID") else ""
+        if path == "/记录试验参数/报告关系":
+            # Historical replies may carry item-level declarations. Retain the
+            # source fields for replay, without requesting them on new calls.
+            shape = dict(shape)
+            for key in ("适用项目", "相关项目ID", "关联范围"):
+                if key in value:
+                    shape[key] = "" if key == "关联范围" else [""]
         if path == "/规范信息/规范号" and "引用ID" not in value and not isinstance(value.get("用途"), list):
             shape = {k: ("" if k == "用途" else field) for k, field in shape.items()
                      if k in value and k != "引用ID"}
@@ -298,7 +307,10 @@ async def review(result, client, save, write):
                     or (kind not in ("不规范", "其他") if issue else kind != "")):
                 errors.append("结论回执格式异常，保留原答")
         else:
-            clean = project(answer, EXAMPLES[role], errors)
+            shape = EXAMPLES[role]
+            if role == "框架" and not {"记录审查组", "报告审查组"}.intersection(answer):
+                shape = LEGACY_FRAME
+            clean = project(answer, shape, errors)
         for msg in dict.fromkeys(errors):
             fault(n, role, msg, batch)
         return clean
@@ -371,13 +383,14 @@ async def review(result, client, save, write):
     async def technical(i, pages, params, query):
         group = dict(组=i, 页=pages, 状态="检索中", 开始=time.time())
         audit["technicalGroups"].append(group)
+        rec = audit["modelRouting"]["records"][i - 1]
         texts, images = await retrieve(3, i, query, "A")
         group.update(就绪=time.time(), 状态="审查中")
         reply = await ask(
             3,
             "技术",
-            dict(记录试验参数=params, 方法规范=texts, _标准图=images),
-            pages,
+            document_groups.packet(rec, dict(记录试验参数=params, 方法规范=texts, _标准图=images)),
+            document_groups.images(rec),
             i,
         )
         for key, part in reply.items():
@@ -385,9 +398,14 @@ async def review(result, client, save, write):
                 continue
             group[key] = part["简要说明"]
             publish(3, part["问题"], pages, key, i)
+        origins = defaultdict(list)
+        for item in params:
+            if item.get("文书ID"):
+                origins[item["文书ID"]].extend(p for p in item["所属页"] if p in pages)
         for row in reply["核算结果"]:
             try:
-                audit["modelResults"].append(dict(record_result(row), 组=i, 来源页=pages))
+                scope = list(dict.fromkeys(origins.get(row.get("来源文书ID"), []))) or pages
+                audit["modelResults"].append(dict(record_result(row), 组=i, 来源页=scope))
             except Exception as exc:
                 propagate(exc)
                 fault(3, "技术", "核算结果组装异常 " + type(exc).__name__, i)
@@ -418,8 +436,8 @@ async def review(result, client, save, write):
         reply = await ask(
             4,
             "核心",
-            dict(报告核心数据=report_data, **data, 判定资料=texts, _标准图=images),
-            d["pages"],
+            document_groups.packet(d, dict(报告核心数据=report_data, **data, 判定资料=texts, _标准图=images)),
+            document_groups.images(d),
             i,
         )
         # The report batch owns the transcription, independent of model-supplied identifiers.
@@ -494,12 +512,19 @@ async def review(result, client, save, write):
             for p in r.get("images", [])
             if p in labels
         }
+        grouped = frame if "记录审查组" in frame else None
+        if grouped:
+            frame, document_batches = document_groups.project_frame(grouped, pages)
+            audit["dispatchFrame"] = frame
         frame, gaps = c1_frame.normalize(frame, allowed_pages=pages)
         for gap in gaps:
             fault(2, "框架", gap, 1)
         audit["页角色"], docs, batches = model_dispatch.assemble(
             frame, plan, {p: labels[p] for p in labels if p in pages}
         )
+        if grouped:
+            batches.update(document_batches)
+            document_groups.attach(grouped, plan, docs, pages)
         records = [rec["pages"] for rec in plan["records"]]
         params = {i: rec["params"] for i, rec in enumerate(plan["records"], 1)}
         # Keep estimates advisory. After routing, no longer reserve forecast

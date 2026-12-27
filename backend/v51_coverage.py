@@ -73,7 +73,9 @@ def execution(a, pages, estimate):
         plan = a["modelRouting"]
         for role, key in (("技术", "records"), ("核心", "reports")):
             for i, row in enumerate(plan[key], 1):
-                expected[role, i] = set(row["pages"])
+                # A referenced page is an expected image in this request. It
+                # does not become a primary owner for dates or result sources.
+                expected[role, i] = set(row["pages"]).union(row.get("referencePages", []))
         for row in plan["notes"]:
             note(out, row["section"], "pending", row["source"] + " · " + row["reason"])
         for i in range(1, a["conclusionBatches"] + 1):
@@ -166,11 +168,11 @@ def build(out, a):
     plan = a["modelRouting"]
     out["dispatch"] = dict(
         reports=[
-            {k: r[k] for k in ("id", "pages", "direct", "support", "uncertain") if k in r}
+            {k: r[k] for k in ("id", "pages", "referencePages", "direct", "support", "uncertain") if k in r}
             for r in plan["reports"]
         ],
         records=[
-            {k: r[k] for k in ("id", "pages", "relations", "remarks")}
+            {k: r[k] for k in ("id", "pages", "referencePages", "relations", "remarks") if k in r}
             for r in plan["records"]
         ],
         notes=plan["notes"],

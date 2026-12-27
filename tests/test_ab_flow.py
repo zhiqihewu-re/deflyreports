@@ -21,11 +21,11 @@ def empty(shape):
 
 
 def blank(role):
-    return empty(contract.EXAMPLES[role])
+    return empty(contract.LEGACY_FRAME if role=="框架" else contract.EXAMPLES[role])
 
 
 def item(role, field):
-    return empty(contract.EXAMPLES[role][field][0])
+    return empty((contract.LEGACY_FRAME if role=="框架" else contract.EXAMPLES[role])[field][0])
 
 
 def fixture():
@@ -37,8 +37,8 @@ def fixture():
                 文书类型=kind, 审查归属=[dict(角色="记录",组号=t) if page==a else dict(角色="报告",组号=r)]))
         frame["报告核心数据"].append(dict(item("框架","报告核心数据"), 报告组=r, 样品名称="试样"))
         frame["记录试验参数"].append(dict(item("框架","记录试验参数"), 记录组=t, 所属页=[a],
-            试验项目=[dict(项目ID="P",项目名称="水分",试验方法="",规范引用ID=[],相关参数及条件={})],
-            报告关系=[dict(报告组=r,用途="直接记录",适用项目=["全组"],说明="",依据页=[a,b])]))
+            试验项目=[dict(项目ID="P",项目名称="水分",填写证据="含水率3%",试验方法="",规范引用ID=[],相关参数及条件={})],
+            报告关系=[dict(报告组=r,用途="直接记录",说明="",依据页=[a,b])]))
     return frame
 
 
@@ -109,9 +109,9 @@ class TestB(unittest.TestCase):
             msg=body["messages"]
             if role=="框架":
                 fields=body["response_format"]["json_schema"]["schema"]["properties"]
-                rel=fields["记录试验参数"]["items"]["properties"]["报告关系"]["items"]["properties"]
+                rel=fields["报告审查组"]["items"]["properties"]["关联记录"]["items"]["properties"]
                 self.assertEqual(rel["用途"]["enum"],["直接记录","支撑记录","未确认"])
-                self.assertIn("适用项目",rel)
+                self.assertEqual(set(rel), {"文书ID", "用途", "对应范围", "说明", "依据页"})
             self.assertEqual(msg,[dict(role="system",content=prompt),dict(role="user",content=[])])
             if role in ("结论","分级"):
                 with self.assertRaises(ValueError):

@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from openpyxl import load_workbook
 
 from backend import display, print_report, public_excel, public_report, workbench
+from backend import document_groups, model_dispatch, review_summary, v51_coverage, v5_contract
 
 
 def synthetic():
@@ -40,6 +41,72 @@ def synthetic():
 
 
 class DeliveryTests(unittest.TestCase):
+    def test_document_groups_keep_reference_scope_and_calculation_identity_in_exports(self):
+        job = synthetic()
+        job.result["pages"] = [dict(file=0, page=i) for i in range(1, 5)]
+        pages = [f"1.{i}" for i in range(1, 5)]
+        docs = [
+            dict(文书ID=k, 文书名称=k, 文书类型="资料", 文书编号="N-" + k,
+                 组成页=[dict(页ID=p, 内容范围="")],
+                 对象标识=[dict(标识名称="样品编号", 标识原文="YP-" + k, 来源页=p)])
+            for k, p in zip("ABCD", pages)]
+        raw = dict(
+            文书身份=docs, 规范信息=dict(试验日期=[dict(来源页="1.2", 日期原文="2026-04-06")]),
+            报告审查组=[dict(报告组="R", 主审文书=["A"], 参考文书=[dict(文书ID="D")],
+                        关联记录=[dict(文书ID=k, 用途="直接记录", 对应范围="试件", 依据页=[p])
+                              for k, p in zip("BC", pages[1:3])])],
+            记录审查组=[dict(记录组="J", 主审文书=["B", "C"], 参考文书=[dict(文书ID="D")])],
+            未确认关联=[], 报告核心数据=[dict(报告组="R", 报告编号="N-A")], 记录试验参数=[])
+        frame, _ = document_groups.project_frame(raw, pages)
+        plan = model_dispatch.ledger()
+        roles, groups, _ = model_dispatch.assemble(frame, plan, pages)
+        document_groups.attach(raw, plan, groups, pages)
+        plan["reports"][0]["direct"] = [1]
+        audit = job.result["professionalReview"]
+        calls = {"通用": pages, "框架": pages, "技术": pages[1:], "核心": ["1.1", "1.4"], "结论": []}
+        outputs = {role+"-1": {"已回执": "是"} for role in calls}
+        outputs["框架-1"] = raw
+        audit.update(回执协议版本=v5_contract.REVISION, modelRouting=plan, 页角色=roles,
+                     dispatchFrame=frame, sectionOutputs=outputs,
+                     generalOnly=False, classificationRequested=False, classificationStatus="无正式问题，未派发",
+                     conclusionBatches=1, sources=[], completed=[dict(role=r, batch=1) for r in calls],
+                     technicalGroups=[dict(组=1, 页=pages[1:3])],
+                     requestStates=[dict(role=r, batch=1, images=imgs, state="已返回")
+                                    for r, imgs in calls.items()])
+        for part in audit["sections"]:
+            part["count"] = 0
+        audit["modelResults"][0].update(来源文书ID="C", 来源页=["1.3"])
+        coverage = audit["coverage"] = v51_coverage.deliver(job.result, {"pages": pages})
+        self.assertEqual(coverage["execution"], "已完成", coverage)
+        self.assertEqual(coverage["dispatch"]["records"][0]["referencePages"], ["1.4"])
+        self.assertIn("1.4", str(coverage["sections"][2]["reviewed"]))
+        _, _, _, dates = review_summary._date_index(audit)
+        self.assertEqual(set(dates), {"文书 B"})
+        before = deepcopy(job.result)
+        report = workbench.manifest(job)["report"]
+        self.assertEqual(job.result, before)
+        self.assertEqual(report["pageCount"], 4)
+        self.assertTrue(report["fullText"])
+        self.assertEqual(report["profiles"][0]["样品编号"], "YP-A")
+        self.assertIn("来源文书 C", report["technicalNotes"][0])
+        self.assertIn("第 3 页", report["technicalNotes"][0])
+        self.assertNotIn("第 2 页", report["technicalNotes"][0])
+        for index in (2, 3):
+            self.assertIn("参考页 1.4", report["sections"][index]["transfers"][0])
+        book = load_workbook(BytesIO(public_excel.workbook(report, "v")))
+        self.assertIn("来源文书 C", book["试验过程"]["A2"].value)
+        self.assertIn("参考页 1.4", book["资料转交"]["B2"].value)
+        book.close()
+        with print_report.pdf.open(stream=print_report.build_pdf(report, "d" * 64), filetype="pdf") as pdf:
+            body = "".join("".join(p.get_text().split()) for p in pdf)
+            self.assertIn("来源文书C", body)
+            self.assertIn("参考页1.4", body)
+        # A real extra image still differs from the requested primary + reference union.
+        audit["requestStates"][2]["images"] = ["1.2", "1.3", "1.1"]
+        status = v51_coverage.execution(audit, job.result["pages"], {"pages": pages})
+        self.assertIn("未确认派发 1.4", str(status["pending"]))
+        self.assertIn("派发范围不符", str(status["pending"]))
+
     def test_dispatch_categories(self):
         report = dict(id="R", pages=["1.1"], direct=[1], support=[2])
         old = display.dispatch_rows(dict(dispatch=dict(reports=[report])))[0]["detail"]

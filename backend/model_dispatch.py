@@ -28,13 +28,14 @@ def _id(value):
     return isinstance(value, str) and value.strip() not in ("", "[]")
 
 
-def ownership(rows, pages, report):
+def ownership(rows, pages, report, *, shared=None):
     """Only explicit model claims can authorize a packet within the input pages.
 
     File names, titles and detected document types never vote on ownership.
-    Sharing an image between incompatible groups needs a separate crop protocol.
+    This single-owner view is used solely for edition and citation lookup.
     """
     claims = defaultdict(set)
+    explicit = {}
     for i, row in enumerate(rows, 1):
         page = row.get("页ID") if isinstance(row, dict) else None
         if not _id(page) or (pages is not None and page not in pages):
@@ -44,6 +45,16 @@ def ownership(rows, pages, report):
             items = row["审查归属"]
             entries = [(item.get("角色"), item.get("组号")) if isinstance(item, dict)
                        else (None, None) for item in items] if isinstance(items, list) else []
+            # No group address still leaves a page address for its citations.
+            if items == []:
+                claims[page].add(("页", page))
+                continue
+            # Distinct declarations on a single physical page are intentional.
+            # Keep their order, but do not add the page twice to the same group.
+            declared = list(dict.fromkeys((r, k) for r, k in entries
+                                           if r in ("报告", "记录") and _id(k)))
+            for claim in declared:
+                explicit.setdefault(page, {})[claim] = None
         else:
             # A/B/C1: the two group columns were the explicit assignment.
             entries = [(r, row.get(r + "组")) for r in ("报告", "记录") if row.get(r + "组")]
@@ -60,6 +71,10 @@ def ownership(rows, pages, report):
     for page, options in claims.items():
         if len(options) == 1 and None not in options:
             owners[page] = next(iter(options))
+        elif page in explicit:
+            owners[page] = ("页", page)
+            if shared is not None:
+                shared[page] = list(explicit[page])
         else:
             report(page, "页面角色或组号缺失、冲突，保留原声明，不分发争议页")
     return owners
@@ -67,7 +82,8 @@ def ownership(rows, pages, report):
 
 def _identities(frame, plan, pages):
     rows = frame["文书身份"]
-    owners = ownership(rows, pages, lambda p, msg: missing(plan, 2, p, msg))
+    shared = {}
+    owners = ownership(rows, pages, lambda p, msg: missing(plan, 2, p, msg), shared=shared)
     roles, reports, records = [], {}, {}
     # Keep model group order (existing batch references), physical page order within groups.
     seen = set()
@@ -76,17 +92,19 @@ def _identities(frame, plan, pages):
         if not _id(p) or p not in pages or p in seen:
             continue
         seen.add(p)
-        role, key = owners.get(p, ("待确认", ""))
-        if role == "报告":
-            doc = reports.setdefault(
-                key, dict(id=key, pages=[], core=[], summary=[], direct=[], support=[], uncertain=[])
-            )
-            doc["pages"].append(p)
-        elif role == "记录":
-            rec = records.setdefault(
-                key, dict(id=key, pages=[], params=[], relations=[], remarks=[])
-            )
-            rec["pages"].append(p)
+        assignments = shared.get(p, [owners.get(p, ("待确认", ""))])
+        for role, key in assignments:
+            if role == "报告":
+                doc = reports.setdefault(
+                    key, dict(id=key, pages=[], core=[], summary=[], direct=[], support=[], uncertain=[])
+                )
+                doc["pages"].append(p)
+            elif role == "记录":
+                rec = records.setdefault(
+                    key, dict(id=key, pages=[], params=[], relations=[], remarks=[])
+                )
+                rec["pages"].append(p)
+        role = "、".join(dict.fromkeys(r for r, _ in assignments))
         roles.append(dict(页ID=p, 采用角色=role if role != "页" else row.get("文书类型", ""),
                           状态="框架原答" if p in owners else "归属异常"))
     for p in sorted(set(pages) - seen):
@@ -113,6 +131,9 @@ def _report_data(frame, plan, reports):
                 missing(plan, 4, src, f"位置在组外，保留原文 {ref}")
 
 
+_IDENTITY = ("文书ID", "文书编号", "对象标识", "规格型号", "等级", "材料特征")
+
+
 def _record_data(frame, plan, records):
     for idx, row in enumerate(frame["记录试验参数"], 1):
         key = row.get("记录组")
@@ -122,7 +143,8 @@ def _record_data(frame, plan, records):
             missing(plan, 3, src, f"无已确认记录页，未转发参数及关系 {key}")
             continue
         if row.get("未确认说明"):
-            rec["remarks"].append(row["未确认说明"])
+            notes = row["未确认说明"]
+            rec["remarks"].extend(notes if isinstance(notes, list) else [notes])
         # This is metadata, never the image allowlist. Do not rewrite it.
         refs = row.get("所属页", [])
         if not refs or any(p not in rec["pages"] for p in refs):
@@ -130,11 +152,12 @@ def _record_data(frame, plan, records):
         rec["params"].append(dict(
             所属页=refs, 记录文书=row.get("记录文书", ""), 样品名称=row.get("样品名称", ""),
             试验项目=row["试验项目"],
+            **{k: row[k] for k in _IDENTITY if k in row},
         ))
         rec["relations"].extend(row.get("报告关系", []))
 
 
-def _selection(rel, unique, count, warn, legacy):
+def _legacy_selection(rel, unique, count, warn, legacy):
     """Return whole, selected; an unresolved declaration never widens scope."""
     if "适用项目" in rel:
         chosen = rel["适用项目"]
@@ -202,7 +225,12 @@ def _routes(plan, docs, pages, owners, legacy):
                 for p in refs
             ):
                 warn("关系依据页缺失或跨组，保留声明，不扩大图片范围")
-            whole, subset = _selection(rel, unique, len(ids), warn, legacy)
+            if any(k in rel for k in ("适用项目", "相关项目ID", "关联范围")):
+                whole, subset = _legacy_selection(rel, unique, len(ids), warn, legacy)
+            else:
+                # A current relation addresses the complete record. The reader
+                # sees the stated use and scope and interprets each result.
+                whole, subset = True, set()
             # Preserve distinct declarations. Payload rows are referenced once per use.
             d["routes"][i, purpose, j] = dict(
                 relation=rel, source=src, valid=unique, whole=whole, selected=subset)
@@ -217,12 +245,12 @@ def assemble(frame, plan, pages):
     plan["records"] = list(records.values())
     docs = [dict(d, batch=i, routes={}, issueKeys=set())
             for i, d in enumerate(plan["reports"], 1)]
-    owners = {
-        p: f"{name}组{i}"
-        for name, groups in (("报告", docs), ("记录", plan["records"]))
-        for i, group in enumerate(groups, 1)
-        for p in group["pages"]
-    }
+    owners = {}
+    for name, groups in (("报告", docs), ("记录", plan["records"])):
+        for i, group in enumerate(groups, 1):
+            for p in group["pages"]:
+                label = f"{name}组{i}"
+                owners[p] = "页" + p if p in owners else label
     evidence = {r["页ID"] for r in roles if r["状态"] == "框架原答"} | owners.keys()
     legacy = not any("审查归属" in r for r in frame["文书身份"]) and not any(
         "判定依据引用ID" in r for r in frame["报告核心数据"]
@@ -231,66 +259,98 @@ def assemble(frame, plan, pages):
     return roles, docs, {p: owners.get(p, "页" + p) for p in pages}
 
 
+def _sent_pages(requests, batch, rec):
+    """Reference images are allowed in the request but never own primary results."""
+    sent = list(dict.fromkeys(
+        p for r in requests
+        if r["role"] == "技术" and r["batch"] == batch
+        and (r.get("sentAt") or r.get("state") in ("已返回", "复用回执"))
+        for p in r.get("images", [])
+    ))
+    primary = set(rec.get("primaryPages", rec["pages"]))
+    if set(sent) - primary - set(rec.get("referencePages", [])):
+        return []
+    return [p for p in sent if p in primary]
+
+
+def _document_index(rec, reports):
+    """Index only declared document addresses, never project names or measured values."""
+    info = defaultdict(list)
+    pages = defaultdict(set)
+    targets = defaultdict(set)
+    scoped = any(_id(p.get("文书ID")) for p in rec["params"])
+    for item in rec["params"]:
+        key = item.get("文书ID") if scoped else None
+        pages[key].update(item["所属页"])
+        info[key].append({k: item[k] for k in (*_IDENTITY, "样品名称", "记录文书") if k in item})
+    for rel in rec["relations"]:
+        if isinstance(rel, dict) and rel.get("报告组") in reports:
+            targets[rel.get("来源文书ID") if scoped else None].add(rel["报告组"])
+    return scoped, info, pages, targets
+
+
 def payload(audit, d):
     plan = audit["modelRouting"]
     links = {"direct": [], "support": [], "uncertain": []}
     data = {"核算结果": []}
-    # Same source index may have multiple declarations for one purpose.
-    # Never collapse two different source rows, even when their text matches.
-    by_use = {}
-    for (i, purpose, j), route in d["routes"].items():
-        rel, src = route["relation"], route["source"]
-        rec = plan["records"][i - 1]
-        declaration = dict(rel, 记录组=rec["id"], 关系序号=j)
-        data.setdefault("关联说明", []).append(declaration)
-        if not route["whole"] and not route["selected"]:
+    reports = {doc["id"] for doc in plan["reports"]}
+    # Bind only to actual requests and the supplied report address. A project
+    # label determines the envelope, never whether a returned value survives.
+    for i, rec in enumerate(plan["records"], 1):
+        relations = [(purpose, j, route) for (batch, purpose, j), route in d["routes"].items()
+                     if batch == i]
+        # A joint technical call can read several documents belonging to
+        # different reports. Only an explicit source ID can distinguish them.
+        scoped, info, pages, targets = _document_index(rec, reports)
+        sent = _sent_pages(audit["requestStates"], i, rec)
+        for _, j, route in relations:
+            key = route["relation"].get("来源文书ID") if scoped else None
+            data.setdefault("关联说明", []).append(dict(route["relation"], 记录组=rec["id"],
+                                                  关系序号=j, 记录信息=info.get(key, [])))
+        if not sent:
             continue
-        sent = [
-            p for r in audit["requestStates"]
-            if r["role"] == "技术" and r["batch"] == i
-            and (r.get("sentAt") or r.get("state") in ("已返回", "复用回执"))
-            for p in r.get("images", [])
-        ]
-        if not sent or not set(sent).issubset(rec["pages"]):
-            missing(plan, 4, src, "未确认本组记录实际发图范围")
-            continue
-        rows = by_use.setdefault((i, purpose), {})
-        found = set()
-        for idx, row in enumerate(audit["modelResults"], 1):
+        by_use = defaultdict(list)
+        for row in audit["modelResults"]:
             if not isinstance(row, dict) or row.get("组") != i:
                 continue
-            key = row.get("项目ID")
-            if not route["whole"] and (not _id(key) or key not in route["selected"]):
-                if not _id(key) or key not in route["valid"]:
-                    missing(plan, 4, f"{src} 回执 {idx}", f"未定位项目ID {key}")
+            source = row.get("来源文书ID")
+            known = scoped and _id(source) and source in pages
+            key = source if known else None
+            if known and targets.get(key) and d["id"] not in targets[key]:
                 continue
-            if _id(key):
-                found.add(key)
-            if idx not in rows:
-                rows[idx] = dict(
+            if not known and targets and not relations:
+                continue
+            origin = [p for p in sent if p in pages[key]] if known else sent
+            matches = defaultdict(list)
+            for purpose, j, route in relations:
+                if scoped and (not known or route["relation"].get("来源文书ID") != source):
+                    continue
+                if route["whole"] or row.get("项目ID") in route["selected"]:
+                    matches[purpose].append(j)
+            # Keep every declared use. A row without a matching address
+            # travels separately, without inventing a direct or support link.
+            for purpose, indices in (matches or {"未确认": []}).items():
+                by_use[purpose, None if purpose == "直接记录" else key].append(dict(
                     {k: v for k, v in row.items() if k not in ("组", "来源页")},
-                    记录组=rec["id"], 来源页=sent, 关系序号=[],
-                )
-            rows[idx]["关系序号"].append(j)
-        for k in sorted((route["valid"] if route["whole"] else route["selected"]) - found):
-            missing(plan, 4, src, "未取得可转发核算结果 " + k)
-    for (i, purpose), selected in by_use.items():
-        rec = plan["records"][i - 1]
-        if not selected:
-            missing(plan, 4, rec["id"], "未取得本次关系的可用核算结果")
-            continue
-        rows = [selected[idx] for idx in sorted(selected)]
-        if purpose == "直接记录":
-            links["direct"].append(i)
-            data["核算结果"].extend(rows)
-        else:
-            field = "用途未确定的关联资料"
-            if purpose == "支撑记录":
-                links["support"].append(i)
-                field = "支撑资料"
-            else:
-                links["uncertain"].append(i)
-            data.setdefault(field, []).append(dict(
-                记录组=rec["id"], 来源页=rows[0]["来源页"], 核算结果=rows,
-            ))
+                    记录组=rec["id"], 来源页=origin, 关系序号=indices,
+                ))
+        for (purpose, key), rows in by_use.items():
+            link = {"直接记录": "direct", "支撑记录": "support", "未确认": "uncertain"}[purpose]
+            if i not in links[link]:
+                links[link].append(i)
+            if purpose == "直接记录":
+                data["核算结果"].extend(rows)
+                continue
+            field = "支撑资料" if purpose == "支撑记录" else "用途未确定的关联资料"
+            packet = dict(记录组=rec["id"], 来源页=rows[0]["来源页"], 核算结果=rows)
+            if key is not None:
+                packet["来源文书ID"] = key
+            if purpose == "未确认":
+                relevant = [rel for rel in rec["relations"] if not scoped or (
+                    isinstance(rel, dict) and (not key or rel.get("来源文书ID") == key)
+                    and (rel.get("报告组") == d["id"] or rel.get("报告组") not in reports))]
+                notes = [note for note in rec["remarks"] if not key or not isinstance(note, dict)
+                         or note.get("文书ID") == key]
+                packet.update(记录信息=info.get(key, []), 报告关系=relevant, 未确认说明=notes)
+            data.setdefault(field, []).append(packet)
     return data, links

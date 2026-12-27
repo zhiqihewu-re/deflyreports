@@ -158,6 +158,111 @@ def local_candidates(blocks, topics):
     return [i for _, i in sorted(scores)[:8]]
 
 
+_LOCATOR = re.compile(
+    r"(?:附录[A-Z]|表(?:[A-Z]\.)?\d+(?:\.\d+)*|第(?:[A-Z]\.)?\d+(?:\.\d+)*[章条款节]"
+    r"|(?<![A-Z0-9.])(?:[A-Z]\.)?\d+(?:\.\d+)+)(?![0-9.])"
+)
+
+
+def _located(code, blocks, items):
+    """Use only the explicit locator from the same edition, never a replacement."""
+    wanted = set()
+    for item in items:
+        for note in item.get("_editionNotes", {}).get(code, []):
+            if standards.norm(note.get("原引", "")) != code:
+                continue
+            for token in _LOCATOR.findall(compact(note.get("条款定位", "")).upper()):
+                wanted.add(token[1:-1] if token.startswith("第") else token)
+    if not wanted:
+        return []
+    selected = []
+    active = ""
+    for i, block in enumerate(blocks):
+        lines = block["原文"].strip().splitlines()
+        if not lines:
+            continue
+        label = unicodedata.normalize("NFKC", lines[0].lstrip("# *")).upper()
+        match = re.match(
+            r"(附录\s*[A-Z]|表\s*(?:[A-Z]\.)?\d+(?:\.\d+)*|(?:[A-Z]\.)?\d+(?:\.\d+)*)"
+            r"(?![\d.A-Z])", label
+        )
+        key = compact(match[1]).upper() if match else ""
+        if key in wanted:
+            active = key
+        elif key or lines[0].startswith("#"):
+            if not (active and (key.startswith(active + ".") or (
+                    active.startswith("附录") and key.startswith(active[-1] + ".")))):
+                active = ""
+        if active:
+            selected.append(i)
+    return selected
+
+
+def _body_hits(blocks, selectors, lane):
+    """Find requirements and calculations buried inside a Markdown block.
+
+    A record can name an indicator with a Greek or Latin suffix while the
+    source prints that suffix in LaTeX. Rank on the descriptive text. Only
+    return indices so the complete block, including definitions, is sent.
+    """
+    labels = set()
+    for selector in selectors:
+        for key in ("项目", "子项"):
+            text = selector.get(key)
+            if not text or selector.get("_condition"):
+                continue
+            # A hyphen can join a multi-component product name. Splitting
+            # into single components would match almost the entire standard.
+            term = re.sub(r"[—－-]", "", compact(text))
+            parts = re.findall(r"[\u4e00-\u9fff]{3,}", term)
+            if parts:
+                label = re.sub(r"(?:试验|检测|检验|测定)$", "", max(parts, key=len))
+                if len(label) >= 3:
+                    labels.add(label)
+    if not labels:
+        return [], []
+    hits, context = [], []
+    for i, block in enumerate(blocks):
+        body = re.sub(r"[—－-]", "", compact(block["原文"]))
+        count = sum(term in body for term in labels)
+        if count:
+            hits.append((-count, i))
+    if not hits:
+        return [], []
+    if lane == "A":
+        # Include the enclosing test procedure when a formula/measurement
+        # lives in a continuation without its own Markdown heading.
+        headings, bodies = section_layout(blocks)
+        matched = {i for _, i in hits}
+        for i, (_, title) in headings.items():
+            if matched.intersection(bodies[i]) and re.search("试验|测定|计算|步骤", title):
+                context.extend(bodies[i])
+            if re.fullmatch(r"(?:试验|检测|测定)条件", compact(title)):
+                prefix = headings[i][0] + "."
+                while True:
+                    context.extend(bodies[i])
+                    i = bodies[i][-1] + 1
+                    if i not in headings or not headings[i][0].startswith(prefix):
+                        break
+    else:
+        # Product qualifications often depend on a rule or a note following
+        # the table, even when that continuation repeats no indicator name.
+        for _, i in hits:
+            for j in range(i + 1, len(blocks)):
+                raw = blocks[j]["原文"].lstrip()
+                if not raw.startswith(("表", "注", "<table", "续表", "脚注")):
+                    break
+                context.append(j)
+        rule = False
+        for i, block in enumerate(blocks):
+            raw = block["原文"].lstrip()
+            if raw.startswith("#"):
+                rule = bool(re.search(r"判定规则|判定原则|结果判定", block.get("条款", "")))
+            if rule:
+                context.append(i)
+    return [i for _, i in sorted(hits)], list(dict.fromkeys(context))
+
+
 def prepare(rows, selectors, lane, max_chars, items=(), fallback=()):
     data, images, gaps = [], [], []
     selected = {}
@@ -167,15 +272,17 @@ def prepare(rows, selectors, lane, max_chars, items=(), fallback=()):
             selected.setdefault(code, []).append(row)
 
     mandatory = {}
+    weak = set()
     sources, orders, chosen, topic_counts, bundled = {}, {}, {}, {}, {}
-    report_topics = {
-        topic
-        for item in selectors
-        for k in ("项目", "子项")
-        if lane == "B" and isinstance(item.get(k), str)
-        for topic in method_terms(re.split(r"[（(]", item[k], maxsplit=1)[0])
-    }
     for code, citations in selected.items():
+        scoped = [s for s in selectors if "_codes" not in s or code in s["_codes"]]
+        report_topics = {
+            topic
+            for item in scoped
+            for k in ("项目", "子项")
+            if lane == "B" and isinstance(item.get(k), str)
+            for topic in method_terms(re.split(r"[（(]", item[k], maxsplit=1)[0])
+        }
         try:
             blocks = published(code)
         except Exception:
@@ -186,7 +293,7 @@ def prepare(rows, selectors, lane, max_chars, items=(), fallback=()):
             continue
         terms = {
             str(item[k])
-            for item in selectors
+            for item in scoped
             for k in ("项目", "子项", "方法")
             if isinstance(item.get(k), str) and item[k].strip()
         }
@@ -256,9 +363,16 @@ def prepare(rows, selectors, lane, max_chars, items=(), fallback=()):
         bundled[code] = {i: span for span in layout[1].values() for i in span}
         ordered = method_order(blocks, topics, layout, include_equipment=lane == "A")
         table_order = [index for _, index in sorted(tables_by_topic)]
+        focus = _located(code, blocks, items)
+        body_hits, context = _body_hits(blocks, scoped, lane)
+        if lane == "A" and len(selected) > 1 and len(body_hits) < 2 and not focus and not any(
+            topic in compact(block["原文"]) for topic in topics for block in blocks
+        ):
+            weak.add(code)
         if lane == "A":
-            from .v51_method import prioritize
+            from .v51_method import method_sections, prioritize
 
+            focus.extend(method_sections(code, layout, items))
             by_id = {id(b): i for i, b in enumerate(blocks)}
             important = [
                 by_id[id(b)] for b in prioritize(code, blocks, items) if id(b) in by_id
@@ -284,10 +398,15 @@ def prepare(rows, selectors, lane, max_chars, items=(), fallback=()):
                     for i in direct
                     if any(t in compact(blocks[i]["原文"]) for t in topics)
                 }
-        mandatory[code] = set(important)
+        # Keep explicit headings and full linked procedures before generic
+        # headings. Search continues for other selectors within the budget.
+        mandatory[code] = set(important).union(focus, body_hits, context)
         orders[code] = list(
             dict.fromkeys(
                 [
+                    *focus,
+                    *body_hits,
+                    *context,
                     *important,
                     *table_order,
                     *ordered,
@@ -317,6 +436,18 @@ def prepare(rows, selectors, lane, max_chars, items=(), fallback=()):
         return 0
 
     if sources:
+        # Do not allow generic equipment/step headings from a weak companion
+        # standard to fill a packet that has direct hits in another standard.
+        # Keep its specific headings, original references, and sparse matches.
+        if sources.keys() - weak:
+            for code in sources.keys() & weak:
+                keep = mandatory[code] | set(local_candidates(sources[code], {
+                    term for item in selectors if code in item.get("_codes", [code])
+                    for term in (item.get("项目"), item.get("子项")) if term and not item.get("_condition")
+                }))
+                keep.update(i for i, block in enumerate(sources[code])
+                            if re.match(r"^\s*(?:\d+(?:\.\d+)*\s+)?范围$", block.get("条款", "")))
+                orders[code] = list(dict.fromkeys([i for i in orders[code] if i in keep] + sorted(keep)))
         while True:
             before = max_chars
             for code in sources:
@@ -513,9 +644,13 @@ def _scope(value):
     return re.sub(r"(?<=.)(?:试验|检测|检验)$", "", s)
 
 
-def _projects(info, batches):
+def _projects(info, batches, periods):
     """Match actual project names to their cited methods or decision standards."""
     by_code = {}
+    # A measured column is a search term, not an independent edition check
+    # unless the document gives it a date of its own.
+    dated = {key: {project or obj for _, obj, _, _, project in dates}
+             for key, dates in periods.items()}
     for item in info.get("记录试验参数", []):
         groups = {batches.get(p) for p in item.get("所属页", [])}
         if len(groups) != 1:
@@ -523,14 +658,20 @@ def _projects(info, batches):
         group = groups.pop()
         for trial in item.get("试验项目", []):
             for code in standards.trial_codes(trial):
-                by_code.setdefault((group, code), set()).add(trial.get("项目名称", ""))
+                names = by_code.setdefault((group, code), set())
+                names.add(trial.get("项目名称", ""))
+                names.update(name for name in trial.get("测定子项", [])
+                             if _scope(name) in dated.get(group, ()))
     for item in info.get("报告核心数据", []):
         for trial in item.get("检测项目", []):
             for p in _pages(trial.get("来源页", "")):
                 group = batches.get(p)
                 for ref in item.get("判定依据", []):
                     for code in standards.retrieval_codes(ref):
-                        by_code.setdefault((group, code), set()).add(trial.get("项目名称", ""))
+                        names = by_code.setdefault((group, code), set())
+                        names.add(trial.get("项目名称", ""))
+                        if _scope(trial.get("子项名称")) in dated.get(group, ()):
+                            names.add(trial.get("子项名称", ""))
     return by_code
 
 
@@ -552,6 +693,9 @@ def _periods(info, batches, gaps):
         level = item.get("适用层级")
         label = compact(item.get("原栏目") or (item.get("适用范围") if level is None else "") or "")
         scope = _scope(item.get("适用范围") if level is None else item.get("适用对象原文"))
+        # The same specimen number can occur in several trials. Keep the
+        # trial selector and the verbatim object selector on separate axes.
+        project = _scope(item.get("适用项目"))
         shared = bool(label and not scope)
         reason = ""
         if _OTHER_EVENT.search(label):
@@ -562,8 +706,8 @@ def _periods(info, batches, gaps):
             elif label in {"未确认", "不明", "未知", "未明确", "[]"}:
                 reason = "日期范围未确认"
         elif level == "整份文书" and not item.get("适用对象原文"):
-            scope, shared = "", True
-        elif level != "特定对象" or not scope:
+            scope, shared = "", not project
+        elif level != "特定对象" or not (scope or project):
             reason = "日期范围未确认"
         for page in _pages(item.get("来源页", "")):
             owner = batches.get(page)
@@ -575,23 +719,34 @@ def _periods(info, batches, gaps):
                 continue
             if not period:
                 gaps.append(page + " 试验日期格式不确定")
-            periods.setdefault(owner, []).append((page, scope, period, shared))
+            periods.setdefault(owner, []).append((page, scope, period, shared, project))
     return periods, clues
 
 
-def _evidence(periods, origins, scope):
-    target = _scope(scope)
-    matched = [(p, v) for p, s, v, _ in periods if s and s == target]
-    local = [(p, v) for p, s, v, shared in periods if not s and not shared and p in origins]
-    common = [(p, v) for p, s, v, shared in periods if not s and shared]
-    values = matched or common or local
-    if not target and values:
+def _evidence(periods, origins, scope, obj=""):
+    target, subject = _scope(scope), _scope(obj)
+    specific, matched, common, local = [], [], [], []
+    for page, name, value, shared, project in periods:
+        if project and project != target:
+            continue
+        if subject and name == subject:
+            specific.append((page, value))
+        elif project or (name and name == target):
+            if not subject or name in ("", target):
+                matched.append((page, value))
+        elif not name and shared:
+            common.append((page, value))
+        elif not name and page in origins:
+            local.append((page, value))
+    values = specific or matched or common or local
+    if not target and not subject and values:
         # Do not silently share a global version across incompatible project periods.
         if not all(v for _, v in values):
             return []
         lo = min(v[0] for _, v in values)
         hi = max(v[1] for _, v in values)
-        if any(s and (not v or v[0] < lo or v[1] > hi) for _, s, v, _ in periods):
+        if any((s or project) and (not v or v[0] < lo or v[1] > hi)
+               for _, s, v, _, project in periods):
             return []
     return values if all(v for _, v in values) else []
 
@@ -717,6 +872,8 @@ def _complete_citations(row, refs, history, evidence):
         r for r in refs if r["规范编号"] != code and family(r["规范编号"]) == code
         and r["规范编号"] in standards.retrieval_codes(r["引用原文"])
         and (not _scope(r["适用范围"]) or _scope(r["适用范围"]) == _scope(row["适用范围"]))
+        and (not _scope(r.get("适用对象原文"))
+             or _scope(r["适用对象原文"]) == _scope(row.get("适用对象原文")))
     ]
     row["同卷完整引用"] = [
         {k: r[k] for k in ("规范编号", "来源页", "批次")} for r in matches
@@ -743,7 +900,7 @@ def resolve(info, batches):
     """Audit citations independently of lookup copies and model applicability."""
     rows, issues, gaps = [], [], []
     periods, clues = _periods(info, batches, gaps)
-    projects = _projects(info, batches)
+    projects = _projects(info, batches, periods)
     refs = {}
     for item in info.get("规范号", []):
         raw = item.get("规范编号", "")
@@ -754,8 +911,9 @@ def resolve(info, batches):
         if code.endswith("-") and standards.CODE.fullmatch(code[:-1]) and family(code[:-1]) == code[:-1]:
             code = code[:-1]  # Preserve the incomplete form in 原编号.
         fields = {k: (item.get(k) or "").strip() for k in ("题名", "引用原文", "用途", "栏位", "适用范围")}
-        if isinstance(item.get("引用ID"), str):
-            fields["引用ID"] = item["引用ID"]
+        for k in ("引用ID", "条款定位", "适用对象原文"):
+            if isinstance(item.get(k), str):
+                fields[k] = item[k]
         sources = item.get("来源页") or [""]
         for part in ([sources] if isinstance(sources, str) else sources):
             for p in _pages(part):
@@ -780,12 +938,12 @@ def resolve(info, batches):
         schedule = periods.get(group, [])
         scopes = {ref["适用范围"]}
         if not _scope(ref["适用范围"]):
-            named = {s for _, s, _, _ in schedule if s}
+            named = {project or s for _, s, _, _, project in schedule if project or s}
             names = projects.get((group, code), set()) - {""}
             if any(_scope(name) in named for name in names):
                 scopes = names
         for scope in sorted(scopes):
-            evidence = _evidence(schedule, ref["来源页"], scope)
+            evidence = _evidence(schedule, ref["来源页"], scope, ref.get("适用对象原文"))
             row = _resolve_row(dict(ref, 适用范围=scope), (history or {}).get(family(code), []),
                                evidence, titles, history is not None)
             _complete_citations(row, refs.values(), history, evidence)
@@ -820,8 +978,16 @@ def search_items(items, lane, rows, pages, batches):
                     if row["规范编号"] != code and family(row["规范编号"]) == code
                     and row["规范编号"] in standards.retrieval_codes(row.get("引用原文", ""))
                 )
+            # Explicit project links are stronger than a free-text scope
+            # (e.g. a specimen number). Only a shared citation split across
+            # different project dates still needs its derived project filter.
             specific = [row for row in relevant if _scope(row.get("适用范围")) in projects]
-            if specific:
+            if ids is not None and projects:
+                relevant = [r for r in relevant if not r.get("按项目拆分") or
+                            _scope(r.get("适用范围")) in projects]
+                if not relevant:
+                    continue
+            elif specific:
                 relevant = specific
             elif relevant and projects:
                 common = [row for row in relevant if not _scope(row.get("适用范围"))]
@@ -857,8 +1023,9 @@ def search_items(items, lane, rows, pages, batches):
                         来源页=row.get("来源页", []), 批次=row.get("批次", ""),
                         检索方向="方法" if lane == "A" else "判定",
                     )
-                    if row.get("引用ID"):
-                        note["引用ID"] = row["引用ID"]
+                    for key in ("引用ID", "适用对象原文", "条款定位"):
+                        if row.get(key):
+                            note[key] = row[key]
                     notes = lookup.setdefault(target, [])
                     if note not in notes:
                         notes.append(note)
@@ -868,9 +1035,13 @@ def search_items(items, lane, rows, pages, batches):
     for item in queries:
         lookup = {}
         if lane == "A":
-            scope = set(item.get("所属页", pages)) & set(pages)
+            local_pages = set(item.get("所属页", pages)) & set(pages)
             for trial in item.get("试验项目", []):
+                # Explicit references include the common header on a different
+                # page in this record. Do not expand legacy free-text lookups.
+                scope = pages if "规范引用ID" in trial else local_pages
                 names = {_scope(trial.get(k)) for k in ("项目名称", "项目ID", "试验方法")} - {""}
+                names.update(_scope(v) for v in trial.get("测定子项", []) if _scope(v))
                 trial["引用规范"] = selected(
                     standards.trial_codes(trial), scope, names, trial.get("规范引用ID")
                 )
@@ -881,11 +1052,19 @@ def search_items(items, lane, rows, pages, batches):
                 for raw in item.get("判定依据", [])
                 for c in standards.retrieval_codes(raw)
             ]
-            names = {_scope(t.get("项目名称")) for t in item.get("检测项目", [])} - {""}
-            item["判定依据"] = list(dict.fromkeys(
-                code for name in sorted(names or {""})
-                for code in selected(refs, pages, {name} if name else set(), item.get("判定依据引用ID"))
-            ))
+            codes = []
+            for project in item.get("检测项目") or [{}]:
+                names = {_scope(project.get(k)) for k in ("项目名称", "子项名称")} - {""}
+                linked = project.get("判定依据引用ID") or item.get("判定依据引用ID")
+                targets = selected(refs, pages, names, linked)
+                # Retain the original, report-wide query when the linked
+                # citation is unusable; the source item is never rewritten.
+                if not targets and linked and linked != item.get("判定依据引用ID"):
+                    targets = selected(refs, pages, names, item.get("判定依据引用ID"))
+                if "判定依据引用ID" in project:
+                    project["_codes"] = targets
+                codes.extend(targets)
+            item["判定依据"] = list(dict.fromkeys(codes))
         item["_editionNotes"] = lookup
     return queries
 
@@ -908,31 +1087,48 @@ def retrieve(items, lane):
             for t in item.get("试验项目", []):
                 project = t.get("项目名称", "")
                 method = t.get("试验方法", "")
-                selectors.append(dict(项目=project, 方法=method))
-                for value in t.get("相关参数及条件", {}).values():
-                    selectors.append(dict(方法=value))
-                cite(standards.trial_codes(t), project, method)
+                codes = standards.trial_codes(t)
+                # Old packets used a single pool of selector values. In the
+                # document format each trial supplies its own measured labels,
+                # so numerical values from another standard are not needed.
+                scope = dict(_codes=codes) if "测定子项" in t or "文书ID" in item else {}
+                selectors.append(dict(项目=project, 方法=method, **scope))
+                for name in t.get("测定子项", []):
+                    selectors.append(dict(子项=name, **scope))
+                for key, value in t.get("相关参数及条件", {}).items():
+                    if scope and len(key) >= 2:
+                        selectors.append(dict(子项=key, _condition=True, **scope))
+                    selectors.append(dict(方法=value, **scope))
+                if "文书ID" in item:
+                    for key in ("样品名称", "规格型号", "等级", "材料特征"):
+                        value = standards.applicability(item.get(key))
+                        if len(value) > 1:
+                            selectors.append(dict(方法=value, _codes=codes))
+                cite(codes, project, method)
         else:
             # Build local search terms only. The approved report JSON remains intact.
+            report_codes = [c for raw in item.get("判定依据", []) for c in standards.retrieval_codes(raw)]
             for t in item.get("检测项目", []):
+                codes = t.get("_codes", report_codes)
                 selectors.append(
                     dict(
                         项目=standards.applicability(t.get("项目名称")),
                         子项=standards.applicability(t.get("子项名称")),
+                        _codes=codes,
                     )
                 )
                 for term in standards.applicability(t.get("相关条件")).split():
                     if term not in ("/", "—", "-"):
-                        selectors.append(dict(方法=term))
+                        selectors.append(dict(方法=term, _codes=codes))
             for key in ("样品名称", "等级", "规格型号"):
                 if item.get(key) and item[key] not in ("/", "—", "-"):
-                    selectors.append(dict(方法=item[key]))
+                    selectors.append(dict(方法=item[key], _codes=report_codes))
             for name, value in item.get("其他重要信息", {}).items():
                 if re.search(
                     "类别|品种|规格|等级|牌号|型号|尺寸|直径|条件|环境|级配|厚度|材料|代号|类型|筛孔|公称|用途",
                     name,
                 ):
-                    selectors.append(dict(方法=standards.applicability(value)))
+                    selectors.append(dict(方法=standards.applicability(value), _codes=report_codes))
             for raw in item.get("判定依据", []):
                 cite(standards.retrieval_codes(raw), "")
     if not citations:

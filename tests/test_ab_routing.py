@@ -120,7 +120,10 @@ class Routing(unittest.TestCase):
         a = audit(plan, result("a"), result("a"), result("b"), result("bad"),
                   result("a", "页ID 1.1"), result("a", "3.1 栏位"))
         data, links = routing.payload(a, docs[0])
-        self.assertEqual(links, dict(direct=[1], support=[1], uncertain=[]))
+        self.assertEqual(links, dict(direct=[1], support=[1], uncertain=[1]))
+        extra, = data["用途未确定的关联资料"][0]["核算结果"]
+        self.assertEqual(extra["项目ID"], "bad")
+        self.assertEqual(extra["关系序号"], [])
         self.assertEqual([r["项目ID"] for r in data["核算结果"]], ["a", "a", "a", "a"])
         self.assertEqual(data["关联说明"][2]["说明"], "提供计算参数")
         self.assertEqual(data["支撑资料"][0]["核算结果"][0]["项目ID"], "b")

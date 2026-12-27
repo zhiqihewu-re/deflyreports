@@ -5,6 +5,7 @@ from collections import defaultdict
 DATE_STATUS = "实施日期或试验日期未取得"
 RECEIVED = {"已返回", "复用回执"}
 STAGES = ("通用", "框架", "技术", "核心", "结论")
+FULL_RECEIPTS = ("V5.1.10-C2", "V5.1.11-DocumentGroups")
 
 
 def rows(value):
@@ -96,8 +97,16 @@ def _date_index(audit):
     for i, r in enumerate(rows(plan.get("records")), 1):
         key = f"记录组{i}"
         members[key] = set(r.get("pages") or [])
-        if audit.get("回执协议版本") not in ("V5.1.10-B", "V5.1.10-C1.1", "V5.1.10-C2") and i not in support and len(owners[i]) == 1:
+        if audit.get("回执协议版本") not in ("V5.1.10-B", "V5.1.10-C1.1", *FULL_RECEIPTS) and i not in support and len(owners[i]) == 1:
             parent[key] = next(iter(owners[i]))
+    # A joint review may contain several independent test dates. Match the
+    # document batches used by the edition lookup, never the reference images.
+    identities = rows((audit.get("dispatchFrame") or {}).get("文书身份"))
+    if identities:
+        members = {}
+        for doc in identities:
+            if doc.get("文书ID") and doc.get("页ID"):
+                members.setdefault("文书 " + doc["文书ID"], set()).add(doc["页ID"])
     # Only an explicitly addressed page belongs to the group's date evidence.
     address = defaultdict(set)
     for key, pages in members.items():
