@@ -1,8 +1,6 @@
 """Only consume the frozen public manifest, never private prompts or traces."""
 
 import json
-import re
-import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -21,7 +19,14 @@ LABEL = {
     "pass": "未发现确定性问题",
     "insufficient_evidence": "未产出有效结论",
 }
-TITLES = ["【一、整体分析】", "【二、问题清单】", "【三、结论与处置建议】"]
+TITLES = ["【一、整体分析】", "【二、问题清单】", "【三、审查结论】"]
+DECISION_CODES = {
+    "通过": "pass",
+    "合格": "pass",
+    "不通过": "fail",
+    "不合格": "fail",
+    "不适用": "not_applicable",
+}
 
 
 def usage(calls):
@@ -76,8 +81,21 @@ def sandbox(key, now):
     )
 
 
-class UnclassifiedIssue(ValueError):
-    """A confirmed issue cannot be silently assigned to a legacy bucket."""
+def detection_item(row, numbers):
+    """Preserve each reported observation, even when no legacy enum applies."""
+    original = row.get("original") or {}
+    label = original.get("单项判定")
+    if not isinstance(label, str) or not label.strip():
+        label = row.get("decision") or ""
+    return {
+        "param_name": row["item"],
+        "detect_result": row["reported"],
+        "technical_indicators": row["reportedRequirement"],
+        "conclusion": DECISION_CODES.get(label.strip(), ""),
+        "conclusion_label": label,
+        "original": original,
+        "issue_numbers": [numbers[key] for key in row.get("issues", []) if key in numbers],
+    }
 
 
 def project(key, now, manifest, calls):
@@ -109,25 +127,37 @@ def project(key, now, manifest, calls):
         limitations.append("未取得完整审查范围的完成证据。")
     status = "partial" if partial else "fail" if issues else "pass" if complete else "insufficient_evidence"
     buckets = dict.fromkeys(CATEGORIES.values(), 0)
+    reading = report.get("reading") or {}
+    shared = reading.get("three_section_analysis")
+    standard_issues = reading.get("standardIssues", [])
     rules, lines = [], []
     for i, row in enumerate(issues, 1):
-        category = CATEGORIES.get(row["grade"])
-        if not category:
-            raise UnclassifiedIssue("正式问题未分类，暂停发布，等待确认映射")
-        buckets[category] += 1
-        summary = row["summary"].replace("**", "")
+        category = CATEGORIES.get(row.get("grade"), "未分类")
+        buckets[category] = buckets.get(category, 0) + 1
+        summary = (row["display"]["listSummary"] or row["display"]["detail"]) if shared else row["summary"]
         rules.append(
             {
                 "display_name": summary,
                 "status": "fail",
                 "status_label": "不通过",
                 "category": category,
+                "category_label": row.get("gradeLabel") or row.get("grade") or category,
+                "number": i,
+                "section": row.get("section"),
+                "opinion_id": row.get("key", ""),
+                "original": {k: row[k] for k in (
+                    "title", "summary", "detail", "basis", "action", "location",
+                    "project", "subproject", "dimension", "grade", "initialDetail",
+                ) if k in row},
                 "message": summary,
             }
         )
+        if shared:
+            continue
         location = row["location"]["text"]
         lines.append(
             f"{i}. 【{category}】{summary}"
+            + (f"；依据：{row['basis']}" if row.get("basis") else "")
             + (f"；位置：{location}" if location else "")
         )
     by_status = {
@@ -137,25 +167,28 @@ def project(key, now, manifest, calls):
     }
     count = dict(
         total=len(issues),
+        unclassified=buckets.get("未分类", 0),
         by_category=buckets,
         entry_total=sum(by_status.values()),
         by_review_status=by_status,
         **dict(zip(("xj", "bs", "bgf", "qt"), buckets.values())),
     )
-    dist = " / ".join(f"{k} {n}" for k, n in buckets.items())
-    header = f"问题清单共 {len(lines)} 项（{dist}）" if lines else "未发现确定性问题。"
-    if report["state"] == "已入库":
-        header = "尚未审查，无审查问题清单。"
-    analysis = "\n".join([*limitations, report["overview"]])
-    conclusion = "\n".join([LABEL[status], *limitations, *report["actions"]])
-    sections = [
-        {"id": i, "title": t, "text": s.replace("**", "")}
-        for i, t, s in zip(
-            ("analysis", "issues", "conclusion"),
-            TITLES,
-            (analysis, "\n".join([header, *lines]), conclusion),
-        )
-    ]
+    if shared:
+        sections = shared
+    else:
+        dist = " / ".join(f"{k} {n}" for k, n in buckets.items())
+        header = f"问题清单共 {len(lines)} 项（{dist}）" if lines else "未发现确定性问题。"
+        if report["state"] == "已入库":
+            header = "尚未审查，无审查问题清单。"
+        analysis = "\n".join([*limitations, report["overview"]])
+        conclusion = "\n".join([LABEL[status], *limitations, *report["actions"]])
+        sections = [
+            {"id": i, "title": t, "text": s}
+            for i, t, s in zip(
+                ("analysis", "issues", "conclusion"), TITLES,
+                (analysis, "\n".join([header, *lines]), conclusion),
+            )
+        ]
     profile = report["profiles"][0] if len(report["profiles"]) == 1 else {}
     facts = {
         "report_no": profile.get("报告编号", ""),
@@ -164,43 +197,8 @@ def project(key, now, manifest, calls):
         "material_type": profile.get("样品名称", ""),
         "grade": profile.get("等级", ""),
     }
-    items = []
-    seen = set()
-
-    def normal(value):
-        return re.sub(
-            r"[\s/、，,;；。]", "", unicodedata.normalize("NFKC", value).lower()
-        )
-
-    for row in report["core"]:
-        decision = {"通过": "pass", "不通过": "fail", "不适用": "not_applicable"}.get(
-            row["decision"], ""
-        )
-        a, b = normal(row["reported"]), normal(row["reportedRequirement"])
-        identity = normal(row["item"]), a, decision
-        unit = r"[a-z%‰°μ³²·/]{1,8}"
-        if (
-            identity in seen
-            or not (a or b)
-            or (re.fullmatch(unit, a) and (not b or re.fullmatch(unit, b)))
-        ):
-            continue
-        if (
-            decision == "not_applicable"
-            and not b
-            and re.fullmatch(r"\d+\s*/\s*\d+", row["reported"])
-        ):
-            continue
-        seen.add(identity)
-        items.append(
-            {
-                "param_name": row["item"],
-                "detect_result": row["reported"],
-                "technical_indicators": row["reportedRequirement"],
-                "conclusion": decision,
-                "conclusion_label": row["decision"] if decision else "",
-            }
-        )
+    numbers = {r["key"]: i for i, r in enumerate(issues, 1) if r.get("key")}
+    items = [detection_item(row, numbers) for row in report["core"]]
     standards = [
         {
             "basis_code": r["code"],
@@ -212,6 +210,7 @@ def project(key, now, manifest, calls):
         for r in report["standards"]
         if r["cited"]
     ]
+    versions = reading.get("versionReview")
     counters = counts(report)
     ledger = report.get("ruleLedger")
     ledger = ledger if isinstance(ledger, list) else []
@@ -238,8 +237,9 @@ def project(key, now, manifest, calls):
             **counters,
             "unavailableCounts": [key for key, value in counters.items() if value is None],
             "countSource": "explicit_ledger" if all(v is not None for v in counters.values()) else "incomplete_evidence",
-            "issueCount": len(lines),
+            "issueCount": len(issues),
             "confirmedCount": len(issues),
+            "standardIssueCount": len(standard_issues),
             "statusEntryCounts": {k: v for k, v in by_status.items() if k != "confirmed"},
             "detectionSource": "report" if items else "",
             "detectionSourceLabel": "报告原文" if items else "",
@@ -251,6 +251,8 @@ def project(key, now, manifest, calls):
         narrative_analysis="",
         token_usage=usage(calls),
         standard_versions=standards,
+        standard_issues=standard_issues,
+        **({"standard_review": versions} if versions else {}),
         rule_version="",
         annotated_pdf_url="",
         annotated_pdf_urls=[],

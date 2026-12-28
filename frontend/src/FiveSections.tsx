@@ -38,14 +38,14 @@ export function ReviewProgress({ job }) {
     pending = job.pending,
     scope = job.studio?.scope;
   return (
-    <section className="panel padded stack" aria-label="五板块执行状态">
+    <section className="panel padded stack" aria-label="各环节执行状态">
       <b>
         {job.plan?.engine || "V4.0"} ·{" "}
         {a.generalOnly || job.studio?.generalOnly || job.plan?.mode === "仅通用"
-          ? "仅通用审查 · 未执行完整五板块"
+          ? "仅通用审查 · 未执行完整审查"
           : scope?.length
             ? "限定记录页范围"
-            : "五板块审查"}
+            : "完整审查"}
       </b>
       <div className="v4-progress">
           {sections.map((name, i) => {
@@ -367,7 +367,7 @@ export function FiveSections({ job, locate = undefined as any, selected=undefine
   return (
     <div className="stack v4-sections">
       {v5 && ["已完成", "部分完成", "失败", "已取消"].includes(job.state) &&
-        <a href={`/api/jobs/${job.id}/review.xlsx`} download>导出五板块审查</a>}
+        <a href={`/api/jobs/${job.id}/review.xlsx`} download>导出审查明细</a>}
       {v5 && a.未取到页?.length > 0 && <details><summary>原图缺失与不可读</summary>
         <Grid job={job} locate={locate} rows={a.未取到页} columns={["页","来源","状态","阶段"]}/>
       </details>}

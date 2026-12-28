@@ -180,6 +180,16 @@ def manifest(job, *, require_export=True):
                                        if r.get("报告编号")) or "未提供"
     view = profile if "profileVersion" in data else display.project(job, data)
     data["report"] = public_report.project(job, view)
+    versions = (data["report"].get("reading") or {}).get("versionReview")
+    if versions:
+        # The trace keeps the original receipt, with a separate presentation summary.
+        groups = [dict(code=g["code"], rows=[dict(
+            来源页=[link["ref"] for link in r["location"]["links"]],
+            同组试验日期=r["period"], 核查结果=r["result"], 实施日期=r["effective"], 替代日期=r["replaced"],
+            日期依据=r["dateSources"]["text"], 范围=r["field"],
+            检索适用规范号=g["code"] if r["versionResult"] == "符合" else "",
+        ) for r in g["references"]]) for g in versions["groups"]]
+        view = dict(view, standardSummary=dict(view.get("standardSummary") or {}, text=versions["summary"], groups=groups))
     if conflict:
         data["readOnly"] = True
         data["report"]["bounds"] += "交付编号异常，当前为只读副本，临时序号不用于人工处理。"
@@ -264,7 +274,7 @@ def trace_presentation(job, who):
 
 class Intent(BaseModel):
     nonce: str = Field(min_length=1, max_length=128)
-    estimateId: str = Field(min_length=1, max_length=256)
+    estimateId: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 def recover(s, who, form):
@@ -274,10 +284,11 @@ def recover(s, who, form):
         not j
         or j.tenant != who["tenant"]
         or j.owner_user_id != who["id"]
+        or (not form.estimateId and not j.plan.get("submission"))
         or j.plan.get("estimate", {}).get("estimateId") != form.estimateId
     ):
         return {"found": False}
-    return {"found": True, "id": key, "state": j.state}
+    return {"found": True, "id": key, "ids": j.plan.get("submission", {}).get("ids", [key]), "state": j.state}
 
 
 def trace_page(session, job, who, offset, limit, include_outputs, request_id=None):
@@ -396,6 +407,10 @@ def _publish(path, payload):
             os.unlink(temp)
 
 
+def _paged(report):
+    return report.get("paginated") and not report.get("reading")
+
+
 def _verify_pdf_version(payload, version, paginated=False):
     from .print_report import PDF_LOCK, PAGED_TEMPLATE, pdf
 
@@ -420,7 +435,7 @@ def _read_pdf(folder, pointer, data):
     payload = (folder / (checksum + ".pdf")).read_bytes()
     if len(payload) != meta["size"] or hashlib.sha256(payload).hexdigest() != checksum:
         raise ValueError("PDF checksum mismatch")
-    _verify_pdf_version(payload, data["version"], data["report"].get("paginated"))
+    _verify_pdf_version(payload, data["version"], _paged(data["report"]))
     return payload
 
 
@@ -431,7 +446,7 @@ def pdf_bytes(data, refresh):
     if not re.fullmatch("[a-f0-9]{64}", version):
         raise HTTPException(409, "交付版本无效")
     folder = DATA / "opinion" / version
-    template = PAGED_TEMPLATE if data["report"].get("paginated") else TEMPLATE
+    template = PAGED_TEMPLATE if _paged(data["report"]) else TEMPLATE
     pointer = folder / f"{template}-{ENGINE}.json"
     with _PDF_LOCKS[int(version[:2], 16) % len(_PDF_LOCKS)]:
         if not refresh and pointer.is_file():
@@ -442,7 +457,7 @@ def pdf_bytes(data, refresh):
 
         try:
             raw = build_pdf(data["report"], version)
-            _verify_pdf_version(raw, version, data["report"].get("paginated"))
+            _verify_pdf_version(raw, version, _paged(data["report"]))
             sha = hashlib.sha256(raw).hexdigest()
             folder.mkdir(parents=True, exist_ok=True)
             target = folder / (sha + ".pdf")

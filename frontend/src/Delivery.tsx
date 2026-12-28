@@ -22,13 +22,18 @@ export function Recovery({prefs}){
   window.addEventListener("storage",read);window.addEventListener("defly-intent",read)
   return ()=>{window.removeEventListener("storage",read);window.removeEventListener("defly-intent",read)}
  },[prefs.id,prefs.tenant])
+ useEffect(()=>{
+   if(!item || busy || note)return
+   const timer=window.setTimeout(()=>{if(pendingIntent(prefs)?.nonce===item.nonce)void check()},5000)
+   return ()=>window.clearTimeout(timer)
+ },[item,busy,note,prefs.id,prefs.tenant])
  if(!item)return null
  async function check(){
    wait(true)
    try{
      const r=await api("review/recover",item)
      if(pendingIntent(prefs)?.nonce!==item.nonce)return
-     if(r.found){setIntent(prefs,null);go("task/"+r.id)}
+     if(r.found){setIntent(prefs,null);go(r.ids?.length>1?"list":"task/"+r.id)}
      else tell("尚未查到受理记录。请稍后再查，不会自动重发。")
    }catch{tell("暂时无法查询，请保留待确认记录。")}finally{wait(false)}
  }
@@ -111,7 +116,7 @@ function Downloads({ job }) {
   }
   return <section className="df-delivery">
     <div className="df-bar">
-      <button disabled={busy} onClick={() => void obtain("pdf")}>下载整卷 PDF</button>
+      <button disabled={busy} onClick={() => void obtain("pdf")}>下载 PDF</button>
       <button disabled={busy} onClick={() => void obtain("xlsx")}>下载 Excel</button>
       {repair && <button disabled={busy} onClick={() => void obtain("pdf", true)}>重建 PDF</button>}
       <span role="status">{message}</span>

@@ -1,3 +1,4 @@
+import { gradeLabel } from "./reviewLabels";
 import { useRef, useState, useEffect } from "react";
 import { Standards, EvidencePane, TraceInspector } from "./ReviewEvidence";
 import "./review-evidence.css";
@@ -695,7 +696,7 @@ function Workspace({
           {trace && <code>
             {ordinal + 1}. {c.opinionId}
           </code>}
-          <span>{kindOf(c)}</span>
+          <span>{gradeLabel(kindOf(c))}</span>
         </div>
         <div className="df51-fact">
           <strong>{c.title}</strong>
@@ -852,7 +853,7 @@ function Workspace({
           )}
           {!job.publicationVersion && !active(job) && (
             <a href={"/api/jobs/" + job.id + "/review.xlsx"} download>
-              导出五板块审查
+              导出审查明细
             </a>
           )}
         </div>
@@ -980,7 +981,7 @@ function Workspace({
                   <option value="">全部分类</option>
                   {kinds.map((k) => (
                     <option key={k} value={k}>
-                      {k} · {subset.filter((c) => kindOf(c) === k).length}
+                      {gradeLabel(k)} · {subset.filter((c) => kindOf(c) === k).length}
                     </option>
                   ))}
                 </select>

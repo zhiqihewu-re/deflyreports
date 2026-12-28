@@ -99,8 +99,9 @@ class DeliveryTests(unittest.TestCase):
         book.close()
         with print_report.pdf.open(stream=print_report.build_pdf(report, "d" * 64), filetype="pdf") as pdf:
             body = "".join("".join(p.get_text().split()) for p in pdf)
-            self.assertIn("来源文书C", body)
-            self.assertIn("参考页1.4", body)
+            self.assertNotIn("来源文书C", body)
+            self.assertNotIn("参考页1.4", body)
+            self.assertEqual(len(pdf), 1)
         # A real extra image still differs from the requested primary + reference union.
         audit["requestStates"][2]["images"] = ["1.2", "1.3", "1.1"]
         status = v51_coverage.execution(audit, job.result["pages"], {"pages": pages})
@@ -172,10 +173,16 @@ class DeliveryTests(unittest.TestCase):
         data = print_report.build_pdf(report, "c" * 64)
         with print_report.pdf.open(stream=data, filetype="pdf") as doc:
             body = "".join("".join(p.get_text().split()) for p in doc)
-            for text in ("01‐A-02‑B", "相同的标题", "保留第二句", "已匹配", "未匹配", "X-4"):
+            self.assertEqual(len(doc), 1)
+            self.assertEqual(doc.metadata["subject"], "c" * 64)
+            for token in ("已匹配", "未匹配", "X-4", "范围说明", "计算注释", "原文引文"):
+                self.assertNotIn(token, body)
+            for text in ("01‐A-02‑B", "相同的标题", "保留第二句", "问题分级表", "A-001", "有依据"):
                 self.assertIn(text, body)
         long = "=A1" + "连续文字" * 9000 + "结束"
         report["issues"][1]["detail"] = long
+        report["issues"][1]["display"]["detail"] = long
+        report["issues"][1]["display"]["detail"] = long
         book = load_workbook(BytesIO(public_excel.workbook(report, "v")))
         cell = book["问题清单"]["G3"]
         self.assertEqual(cell.data_type, "s")
@@ -183,6 +190,70 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(long, cell.value + "".join(x[-1] for x in parts))
         self.assertTrue(all(x[1] == "X-2" and x[3] == "问题说明" for x in parts))
         book.close()
+
+    def test_continuous_review_location_and_full_text(self):
+        job = synthetic()
+        raw = job.result["findings"][0]["original"]
+        raw["原件位置"] = ["页ID: 1.1", "页ID： 3.2"]
+        raw["问题说明"] = "连续文字" * 300 + "末尾意见"
+        report = workbench.manifest(job)["report"]
+        self.assertEqual([x["ref"] for x in report["issues"][0]["location"]["links"]], ["1.1"])
+        self.assertEqual(report["reading"]["ranges"], {"未分类": "1–4"})
+        self.assertFalse(workbench._paged(report))
+        data = print_report.build_pdf(report, "a" * 64)
+        workbench._verify_pdf_version(data, "a" * 64, workbench._paged(report))
+        with print_report.pdf.open(stream=data, filetype="pdf") as doc:
+            self.assertIn(raw["问题说明"], "".join(doc[0].get_text().split()))
+
+    def test_workbench_and_integration_share_reading_order(self):
+        from backend.integration.projection import project
+        job = synthetic()
+        for finding in job.result["findings"]:
+            finding["kind"] = "不规范"
+            finding["classification"] = "llm"
+        data = workbench.manifest(job)
+        report = data["report"]
+        result = project("review", "2026-12-28", data, [])
+        parts = result["three_section_analysis"]
+        self.assertEqual(parts, report["reading"]["three_section_analysis"])
+        self.assertEqual([p["id"] for p in parts], ["analysis", "issues", "conclusion"])
+        self.assertEqual(result["meta"]["issueCount"], len(report["issues"]))
+        self.assertEqual(len(result["rule_summary"]), len(report["issues"]))
+        for n, (issue, rule) in enumerate(zip(report["issues"], result["rule_summary"], strict=True), 1):
+            self.assertEqual(n, issue["number"])
+            self.assertEqual(issue["grade"], "不规范")
+            self.assertIn(f'{n}. 【不规范行为】{issue["display"]["listSummary"]}', parts[1]["text"])
+            self.assertEqual(rule["display_name"], issue["display"]["listSummary"])
+        self.assertNotIn("X-1", parts[1]["text"])
+        self.assertNotIn("范围说明", parts[0]["text"])
+
+    def test_reading_copy_and_adaptive_widths(self):
+        row = dict.fromkeys(public_report.CORE_VALUES, "3")
+        row["recorded"] = "钢绞线原始记录" * 6
+        widths = public_report.column_widths([row], ["相符"])
+        self.assertAlmostEqual(sum(widths), 100, delta=.05)
+        self.assertGreater(widths[4], widths[3])
+        report = workbench.manifest(synthetic())["report"]
+        self.assertIn("收到 1 份文件", report["overview"])
+        self.assertNotIn("本卷仍有内容待核实", report["reading"]["notice"])
+        item = report["issues"][0]
+        self.assertIn("页ID 1.1", item["detail"])
+        self.assertEqual(item["detail"], item["display"]["detail"])
+
+    def test_address_is_verified_without_editing_prose(self):
+        job = synthetic()
+        audit = job.result["professionalReview"]
+        audit["dispatchFrame"] = {"文书身份": [{"页ID": "1.1", "文书ID": "DOC-RPT-01"}]}
+        raw = job.result["findings"][0]["original"]
+        raw["原件位置"] = ["DOC-RPT-01 1.1"]
+        raw["问题说明"] = "记录表（页ID 1.1）与记录表（页ID 1.9）不符。按 1.2 kN，条款6.3.5。"
+        job.result["findings"][0]["refs"] = []
+        row = workbench.manifest(job)["report"]["issues"][0]
+        self.assertEqual(row["display"]["detail"], raw["问题说明"])
+        self.assertEqual(row["location"]["links"][0]["ref"], "1.1")
+        raw["原件位置"] = ["DOC-REC-01 1.1"]
+        row = workbench.manifest(job)["report"]["issues"][0]
+        self.assertEqual(row["location"]["links"], [])
 
     def test_conflicting_index(self):
         job = synthetic()

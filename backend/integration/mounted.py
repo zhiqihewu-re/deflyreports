@@ -75,10 +75,7 @@ def accept(queue, row, info, scope):
         cfg.runtime["modelSource"] = model_source
         main.require_mock_plan(cfg)
         opt.generalOnly = cfg.runtime["generalOnly"]
-        estimate = intake.preview(cfg, opt, item, who)
-        if estimate["exceeds"]:
-            raise ValueError("材料或模型能力不可用")
-        estimate["budgetPolicy"] = "advisory-v1"
+        estimate = intake.execution_scope(cfg, opt, item)
         job = main.review_job(ident, info["description"], who, opt, cfg, item, estimate, integration=claim)
         try:
             with Session(store.db) as session, session.begin():

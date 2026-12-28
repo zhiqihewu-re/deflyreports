@@ -793,6 +793,146 @@ def _evidence(periods, origins, scope, obj=""):
     return values if all(v for _, v in values) else []
 
 
+class TrialDates:
+    """Map trial dates within explicit document and report boundaries only."""
+
+    def __init__(self, info, batches, periods):
+        self.periods = periods
+        self.owners = {}
+        self.external = set()
+        self.auxiliary = set()
+        self.trials = set()
+        self.reports = set()
+        self.report_docs = set()
+        self.enabled = bool(info.get("文书身份"))
+        links = {}
+        for rec in info.get("记录试验参数") or []:
+            for rel in rec.get("报告关系") or []:
+                if rel.get("报告组") and rel.get("用途") in ("直接记录", "支撑记录"):
+                    links.setdefault(rec.get("文书ID"), set()).add(rel["报告组"])
+        for doc in info.get("文书身份") or []:
+            group = batches.get(doc.get("页ID"))
+            if not group or isinstance(group, tuple):
+                continue
+            kind = (doc.get("文书类型") or "") + " " + (doc.get("文书名称") or "")
+            roles = doc.get("审查归属") or []
+            reports = {r["组号"] for r in roles if r.get("角色") == "报告" and r.get("组号")}
+            if re.search("合格证|质保书|质量证明|出厂检验|出厂报告", kind):
+                self.external.add(group)
+            elif re.search("任务|委托|受理单", doc.get("文书类型") or ""):
+                self.auxiliary.add(group)
+            elif reports or any(r.get("角色") == "记录" for r in roles):
+                self.trials.add(group)
+                self.reports.update(reports)
+                if reports:
+                    self.report_docs.add(group)
+                self.owners.setdefault(group, set()).update(reports or links.get(doc.get("文书ID"), set()))
+        self.reports.update(r["报告组"] for r in info.get("报告核心数据") or [] if r.get("报告组"))
+        self.trials -= self.external
+
+    def select(self, group, origins, scope, obj):
+        schedule = self.periods.get(group, [])
+        if not self.enabled:
+            return _evidence(schedule, origins, scope, obj), ""
+        if group in self.external:
+            return [], "厂家材料"
+        target, subject = _scope(scope), _scope(obj)
+        specimen = [(p, v) for p, name, v, _, project in schedule
+                    if subject and name == subject and (not project or project == target)]
+        exact = [(p, v) for p, name, v, _, project in schedule
+                 if target and ((name == target and not project) or (project == target and not name))]
+        # Only a matching trial may use its specimen dates. They must never
+        # widen a document header or the period lent to another document.
+        project_dates = [(p, v) for p, _, v, _, project in schedule if target and project == target]
+        same_project = [(p, v) for p, v in project_dates if p in origins]
+        general = [(p, v) for p, name, v, _, project in schedule if not name and not project]
+        local = [(p, v) for p, v in general if p in origins]
+        for values, level in ((specimen, "同一试件"), (exact, "同一项目"),
+                              (same_project, "同页同项目"), (project_dates, "同一项目"),
+                              (local, "同页"), (general, "同一文书")):
+            if values:
+                if not all(v for _, v in values):
+                    return [], "日期格式不确定"
+                return values, level
+        owners = self.owners.get(group, set())
+        if group in self.auxiliary and len(self.reports) == len(self.report_docs) == 1:
+            owners = self.reports
+        if len(owners) != 1:
+            return [], "归属不明" if any(self.periods.values()) else ""
+        values = [(p, v) for g, entries in self.periods.items()
+                  if g in self.trials and self.owners.get(g) == owners
+                  for p, name, v, shared, project in entries if v and shared and not name and not project]
+        if not values and any(self.periods.values()):
+            return [], "归属不明"
+        return values, ("同卷试验范围" if group in self.auxiliary else "同一报告组")
+
+
+def date_fields(evidence, level):
+    return dict(日期匹配版本=2, 日期范围来源=level, 日期来源页=list(dict.fromkeys(p for p, _ in evidence)),
+                试验开始=min((a.isoformat() for _, (a, _) in evidence), default=""),
+                试验结束=max((b.isoformat() for _, (_, b) in evidence), default=""))
+
+
+def date_status(level):
+    return {"厂家材料": "厂家材料单独核查", "归属不明": "试验日期归属未确定",
+            "日期格式不确定": "试验日期无法识别"}.get(level, "未取得试验日期")
+
+
+def saved_versions(audit, allowed):
+    """Read-only replay. Never fetch today's catalog or replace the frozen audit."""
+    rows = audit.get("standardRows") or []
+    frame = audit.get("dispatchFrame") or {}
+    if not frame.get("文书身份") or not rows or all(r.get("日期匹配版本") == 2 for r in rows):
+        return rows
+    from . import c1_frame
+    frame, _ = c1_frame.normalize(frame, allowed_pages=allowed)
+    batches = {}
+    for doc in frame["文书身份"]:
+        page = doc.get("页ID")
+        if page in allowed:
+            batches[page] = ("文书 " + doc["文书ID"] if doc.get("文书ID") and page not in batches
+                             else "页" + page)
+    periods, _ = _periods(frame.get("规范信息") or {}, batches, [])
+    dates = TrialDates(frame, batches, periods)
+    output = []
+    for original in rows:
+        row = original.copy()
+        output.append(row)
+        if row.get("日期匹配版本") == 2 or row.get("批次") not in batches.values():
+            continue
+        evidence, level = dates.select(row["批次"], row.get("来源页") or [],
+                                       row.get("适用范围"), row.get("适用对象原文"))
+        previous = row.get("编号版本核查", row.get("核查结果"))
+        previous_basis = row.get("日期依据") or ""
+        basis = "、".join(dict.fromkeys(f"{p} {a} {b}" for p, (a, b) in evidence))
+        row.update(date_fields(evidence, level))
+        row["日期依据"] = basis
+        if previous not in ("实施日期或试验日期未取得", "跨实施日，项目日期未确定",
+                            "符合", "试验时已被替代", "试验时尚未实施", "试验日期归属未确定"):
+            continue
+        if previous_basis and previous_basis == basis:
+            continue
+        code = row.get("规范编号")
+        if not evidence:
+            status = date_status(level)
+        elif not iso(row.get("实施日期")):
+            status = "规范实施日期待核实"
+        elif row.get("现行状态") != "现行" and not iso(row.get("替代日期")):
+            status = "替代日期未取得"
+        else:
+            entries = [dict(std_code=code, implement_date=row["实施日期"])]
+            if iso(row.get("替代日期")):
+                entries.append(dict(std_code="", replaced_code=code, implement_date=row["替代日期"]))
+            status = _window(code, entries, evidence)[-1]
+        row["编号版本核查"] = status
+        row["确认状态"] = "按已存日期及版本核查"
+        if row.get("核查结果") == previous:
+            row["核查结果"] = status
+        if status != "符合" and row.get("候选来源") == "原引版本":
+            row.update(检索适用规范号="", 候选来源="", 检索实施日期="")
+    return output
+
+
 def _window(code, entries, evidence):
     exact = [e for e in entries if standards.norm(e["std_code"]) == code]
     entry = exact[0] if len(exact) == 1 else {}
@@ -806,7 +946,7 @@ def _window(code, entries, evidence):
     elif family(code) == code:
         status = "未写版本年份"
     elif not evidence:
-        status = "实施日期或试验日期未取得"
+        status = "未取得试验日期"
     else:
         lo = min(a for _, (a, _) in evidence).isoformat()
         hi = max(b for _, (_, b) in evidence).isoformat()
@@ -819,7 +959,7 @@ def _window(code, entries, evidence):
         elif not entry:
             status = "目录未收录或版本不唯一"
         elif not since:
-            status = "实施日期或试验日期未取得"
+            status = "规范实施日期待核实"
         elif hi < since:
             status = "试验时尚未实施"
         elif (entry.get("is_superseded") or successors) and not until:
@@ -942,6 +1082,7 @@ def resolve(info, batches):
     """Audit citations independently of lookup copies and model applicability."""
     rows, issues, gaps = [], [], []
     periods, clues = _periods(info, batches, gaps)
+    dates_by_scope = TrialDates(info, batches, periods)
     projects = _projects(info, batches, periods)
     refs = {}
     for item in info.get("规范号", []):
@@ -985,15 +1126,19 @@ def resolve(info, batches):
             if any(_scope(name) in named for name in names):
                 scopes = names
         for scope in sorted(scopes):
-            evidence = _evidence(schedule, ref["来源页"], scope, ref.get("适用对象原文"))
+            evidence, level = dates_by_scope.select(group, ref["来源页"], scope, ref.get("适用对象原文"))
             row = _resolve_row(dict(ref, 适用范围=scope), (history or {}).get(family(code), []),
                                evidence, titles, history is not None)
+            row.update(date_fields(evidence, level))
+            for field in ("核查结果", "编号版本核查"):
+                if row[field] == "未取得试验日期":
+                    row[field] = date_status(level)
             _complete_citations(row, refs.values(), history, evidence)
             if scope != ref["适用范围"]:
                 row["按项目拆分"] = True
             row["日期线索"] = [v for p, v in clues.get(group, []) if p in ref["来源页"]]
             rows.append(row)
-            if row["核查结果"] != "符合":
+            if row["核查结果"] not in ("符合", "厂家材料单独核查"):
                 reason = " · ".join(filter(None, [code + " " + row["核查结果"], row["候选说明"]]))
                 gaps.append(" · ".join([group, "、".join(row["来源页"]), reason]))
     return rows, issues, list(dict.fromkeys(gaps))

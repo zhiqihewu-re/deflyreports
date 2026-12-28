@@ -351,7 +351,7 @@ async def review(result, client, save, write):
 
     async def standards():
         try:
-            info = dict(frame["规范信息"], 记录试验参数=frame["记录试验参数"],
+            info = dict(frame["规范信息"], 文书身份=frame.get("文书身份", []), 记录试验参数=frame["记录试验参数"],
                         报告核心数据=frame["报告核心数据"])
             rows, issues, gaps = await lookup(CATALOG_SECONDS, sources.resolve, info, batches)
         except Exception as exc:

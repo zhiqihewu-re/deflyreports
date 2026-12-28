@@ -1,12 +1,14 @@
 """The user-facing review, shared by the task page and both export formats."""
 
 import re
+import unicodedata
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from . import display, review_summary
 
 GRADES = ("虚假", "不实", "不规范", "其他", "未分类")
+GRADE_LABELS = {"虚假": "虚假风险", "不实": "不实风险", "不规范": "不规范行为", "其他": "其他", "未分类": "未分类"}
 SECTIONS = ("通用审查", "标准规范审查", "试验过程审查", "核心数据审查", "结论审查")
 PROFILE = ("样品名称", "规格型号", "等级", "报告编号", "样品编号", "工程名称", "委托单位")
 DIMENSIONS = ("样品审查", "设备审查", "过程审查", "参数审查")
@@ -22,7 +24,7 @@ NAMES = {
     "任务分配单": "任务单", "附件": "附件", "其他": "附件", "证书": "证书",
 }
 ADDRESS = r"[1-9]\d*\.[1-9]\d*(?:\.\d+(?:\.c\d+)?)?"
-TAGGED = re.compile(r"(?:页ID\s*|页\s*)(" + ADDRESS + r")(?![\d.])")
+TAGGED = re.compile(r"(?:页ID\s*[:：]?\s*|页\s*)(" + ADDRESS + r")(?![\d.])")
 
 
 def text(value):
@@ -95,18 +97,6 @@ def applicable_evidence(audit):
     return accepted
 
 
-def first_sentence(content):
-    # A full stop within a quote, a decimal point or a list marker is not a boundary.
-    head, stop, tail = content.partition("。")
-    if not stop or not tail.strip() or not head.strip() or "\n" in head:
-        return content
-    if any(head.count(a) != head.count(b) for a, b in ("“”", "「」", "（）", "()", "《》", "‘’")):
-        return content
-    if head.count('"') % 2 or re.match(r"^\s*(?:[0-9一二三四五]+|[。！？])\s*$", head):
-        return content
-    return head + stop
-
-
 def group_labels(audit, profiles, scope):
     routing = audit.get("modelRouting") or {}
     frame = audit.get("dispatchFrame") or (audit.get("sectionOutputs") or {}).get("框架-1") or {}
@@ -174,12 +164,177 @@ def complete_issue(item, section, grade, location):
     notice = "" if detail.strip() else "模型未提供问题正文"
     return dict(
         key=item["opinionId"], section=section, grade=grade,
-        title=title, project=project, subproject=subproject, summary=detail,
+        **({"initialDetail": verbatim(raw["原答问题描述"])} if "原答问题描述" in raw else {}),
+        dimension=verbatim(raw.get("审查维度")), title=title, project=project, subproject=subproject, summary=detail,
         listSummary=summary, detail=detail, notice=notice,
         basis=verbatim(raw.get("依据", item.get("basis"))),
         location=location(raw.get("原件位置", item.get("location"))),
         action=verbatim(item.get("action")),
     )
+
+
+# Only resolve explicit document addresses. Leave model prose untouched.
+DOC_PAGE = re.compile(
+    r"(?<![A-Za-z0-9_-])(DOC-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)[\s,，]+"
+    r"(?:页(?:ID)?\s*[:：]?\s*)?([1-9]\d*\.[1-9]\d*)(?![\d.])"
+)
+
+
+def standard_issues(versions):
+    """Group exceptions by cited edition, keeping the full citation ledger intact."""
+    rows = []
+    labels = {"未写版本年份": "版本号缺年份", "试验时已被替代": "试验时使用非现行版本"}
+    for group in versions["groups"]:
+        refs = [ref for ref in group["references"] if is_standard_alert(ref)]
+        if not refs:
+            continue
+        number = f"S{len(rows) + 1}"
+        results = unique(r["result"] for r in refs)
+        reason = "、".join(labels.get(result, result) for result in results)
+        group.update(issueNumber=number, issueLabel=reason)
+        links = {}
+        bases = {}
+        for ref in refs:
+            loc = ref["location"]
+            for link in loc["links"]:
+                links.setdefault(link["ref"], link)
+            dates = []
+            if ref["period"]:
+                dates.append("试验日期 " + ref["period"])
+            if ref["result"] == "试验时已被替代" and ref["replaced"]:
+                dates.append("替代日期 " + ref["replaced"])
+            elif ref["effective"]:
+                dates.append("实施日期 " + ref["effective"])
+            if len(results) > 1:
+                dates.insert(0, ref["result"])
+            bases.setdefault(" · ".join(dates), []).append(loc["text"])
+        basis = "；".join(("、".join(unique(positions)) + "：" if len(bases) > 1 else "") + text
+                         for text, positions in bases.items() if text)
+        position = "、".join(unique(r["location"]["text"] for r in refs))
+        rows.append(dict(number=number, code=group["code"], reason=reason,
+                         detail=f"{group['code']}　{reason}", basis=basis, citationCount=len(refs),
+                         location=dict(text=position, links=list(links.values()))))
+    return rows
+
+
+def is_standard_alert(ref):
+    return ref["result"] not in ("版本适用", "厂家材料单独核查")
+
+
+def technical_detail(audit):
+    """Read business fields only. Never expose the prompt or transport records."""
+    outputs = audit.get("sectionOutputs") or {}
+    calculations, excluded = [], []
+    for group in display.rows(audit.get("technicalGroups")):
+        number = group.get("组")
+        prefix = f"第 {number} 组　"
+        for batch in (number, group.get("补充批次")):
+            reply = outputs.get(f"技术-{batch}") if batch is not None else None
+            if not isinstance(reply, dict):
+                continue
+            for field, target in (("核算结果", calculations), ("已排除疑点", excluded)):
+                values = reply.get(field)
+                if values is not None:
+                    for value in values if isinstance(values, list) else [values]:
+                        target.append(prefix + verbatim(value))
+    if not calculations:
+        calculations = [verbatim(row) for row in display.rows(audit.get("modelResults"))]
+    return calculations, excluded
+
+
+def column_widths(rows, results):
+    """Budget space by average rendered character widths, with a floor for headers."""
+    columns = [(*[row[k] for k in CORE_VALUES], result)
+               for row, result in zip(rows, results, strict=True)]
+    if not columns:
+        return []
+    def weight(values):
+        lengths = [sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in v)
+                   for v in values]
+        return (sum(lengths) / len(lengths) + 1) ** 0.95
+    weights = [weight(values) for values in zip(*columns)]
+    floors = [8, 8, 8, 10, 9, 6, 9]
+    return [round(base + (100 - sum(floors)) * w / sum(weights), 2)
+            for base, w in zip(floors, weights)]
+
+
+def version_review(citations):
+    """A single presentation for the workbook, detailed report and company client."""
+    groups = {}
+    for i, row in enumerate(citations):
+        code = row["number"] or row["code"]
+        key = re.sub(r"\s+", "", code).upper() or f"#{i}"
+        group = groups.setdefault(key, dict(code=code, results=[], references=[]))
+        group["references"].append(row)
+        if row["result"] not in group["results"]:
+            group["results"].append(row["result"])
+    def period(start, end):
+        return start if start == end else f"{start} 至 {end}"
+    times = [r for r in citations if r["start"] and r["end"]]
+    # Project dates can be outside the document period. Never present their union
+    # as the test window for every standard.
+    common = [r for r in times if r["dateScope"] in ("同页", "同一文书", "同卷试验范围", "同一报告组")]
+    span = period(min(r["start"] for r in common), max(r["end"] for r in common)) if common else ""
+    for row in citations:
+        row["period"] = period(row["start"], row["end"])
+    counts = Counter(r["result"] for r in citations)
+    results = "，".join(f"{v} 处{k}" for k, v in counts.items())
+    summary = f"共涉及 {len(groups)} 项规范，{len(citations)} 处引用。{results}。"
+    exceptions = []
+    for g in groups.values():
+        for result in g["results"]:
+            if result == "版本适用":
+                continue
+            refs = [r for r in g["references"] if r["result"] == result]
+            if result in ("试验时已被替代", "试验时尚未实施", "跨实施日，项目日期未确定"):
+                for day, window in dict.fromkeys((r["replaced"] if result == "试验时已被替代"
+                                                 else r["effective"] if result == "试验时尚未实施" else "",
+                                                 r["period"]) for r in refs):
+                    positions = unique(r["location"]["text"] for r in refs if r["period"] == window and
+                                       (not day or day == (r["replaced"] if result == "试验时已被替代" else r["effective"])))
+                    change = (f"已于 {day} 被替代" if result == "试验时已被替代" else
+                              f"自 {day} 起实施" if result == "试验时尚未实施" else result)
+                    exceptions.append(f"{'、'.join(positions)}引用的 {g['code']} {change}，核查采用的试验日期为 {window}。")
+            else:
+                exceptions.append(f"{g['code']}（{result}）")
+    groups = dict(sorted(groups.items(), key=lambda pair: not any(
+        r in ("试验时已被替代", "试验时尚未实施") for r in pair[1]["results"])))
+    alerts = [r for r in citations if is_standard_alert(r)]
+    return dict(period=span, summary=summary, exceptions=exceptions, groups=list(groups.values()),
+                alerts=alerts, alertCount=len(alerts))
+
+
+def three_sections(report):
+    """One public reading order for the workbench and the plain-text company contract."""
+    notice = report["reading"]["notice"]
+    distribution = "、".join(f'{g["label"]} {g["count"]}' for g in report["counts"])
+    versions = report["reading"].get("versionReview", {})
+    analysis = "\n".join(filter(None, (report["overview"], distribution, versions.get("summary"), notice)))
+    lines = []
+    for original in report["issues"]:
+        issue = original["display"]
+        content = issue["listSummary"] or issue["detail"]
+        parts = [f'{issue["number"]}. 【{issue["gradeLabel"]}】{content}', issue["notice"]]
+        if issue["basis"]:
+            parts.append("核查依据　" + issue["basis"])
+        if issue["location"]["text"]:
+            parts.append("原文位置　" + issue["location"]["text"])
+        lines.append("\n".join(filter(None, parts)))
+    for row in report["reading"].get("standardIssues", []):
+        lines.append("\n".join(filter(None, (
+            f'{row["number"]}. 【规范核查】{row["detail"]}', row["basis"],
+            "原文位置　" + row["location"]["text"] if row["location"]["text"] else ""))))
+    opinions = report["opinions"]
+    conclusions = [
+        "　".join(filter(None, (op["report"] if len(opinions) > 1 else "", op["kind"], op["content"])))
+        for op in opinions
+    ] or [report["sections"][4]["message"]]
+    return [
+        dict(id="analysis", title="一、审查概述", text=analysis),
+        dict(id="issues", title="二、问题清单", text="\n\n".join(lines) or report["empty"]),
+        dict(id="conclusion", title="三、审查结论",
+             text="\n".join([*conclusions, *report["actions"]])),
+    ]
 
 
 def project(job, view):
@@ -199,6 +354,12 @@ def project(job, view):
         for ref in item["pages"]:
             if name and ref in scope:
                 types.setdefault(ref, name)
+    if complete:
+        for page in display.rows(audit.get("页角色")):
+            role = text(page.get("采用角色"))
+            ref = text(page.get("页ID"))
+            if ref in scope and role:
+                types[ref] = NAMES.get(role, role)
     for i, doc in enumerate(view["documents"], 1):
         names = unique(NAMES.get(r) for r in doc.get("roles", []))
         for page in (row["page"] for row in display.rows(job.result.get("pages"))
@@ -208,7 +369,9 @@ def project(job, view):
             if kind and ref in scope:
                 material[kind] += 1
             page_names[ref] = (kind, doc["name"], page)
-    if not material and scope:
+    if complete and len(scope) > sum(material.values()):
+        material["其他材料"] += len(scope) - sum(material.values())
+    elif not material and scope:
         material["受审材料"] = len(scope)
     kind_files = {}
     for ref, (kind, _, _) in page_names.items():
@@ -222,6 +385,10 @@ def project(job, view):
             return f"文件{key.split('.')[0]} · {filename}第 {page} 页"
         return f"{kind if kind and len(kind_files[kind]) == 1 else filename}第 {page} 页"
 
+    frame = audit.get("dispatchFrame") or (audit.get("sectionOutputs") or {}).get("框架-1") or {}
+    doc_pages = {(text(x.get("文书ID")), text(x.get("页ID")))
+                 for x in display.rows(frame.get("文书身份"))} if isinstance(frame, dict) else set()
+
     def location(value, refs=()):
         explicit = []
         descriptions = []
@@ -229,6 +396,7 @@ def project(job, view):
             part = text(part)
             if not part:
                 continue
+            explicit.extend(ref for doc, ref in DOC_PAGE.findall(part) if (doc, ref) in doc_pages)
             tokens = re.split(r"[、，,；;]", part)
             if all(re.fullmatch(ADDRESS, t.strip()) for t in tokens):
                 explicit.extend(t.strip() for t in tokens)
@@ -255,12 +423,7 @@ def project(job, view):
         label = verbatim(value) if complete and value != "" else " · ".join(filter(None, (description, suffix)))
         return dict(text=label, links=list(links.values()))
 
-    def prose(value):
-        if complete:
-            return verbatim(value)
-        return TAGGED.sub(lambda m: page_label(m[1]) if ".".join(m[1].split(".")[:2]) in scope
-                          and ".".join(m[1].split(".")[:2]) in page_names else "原文页", text(value))
-
+    prose = verbatim
     counts = Counter(item["kind"] for item in view["issues"])
     issues = []
     for grade in GRADES:
@@ -272,7 +435,7 @@ def project(job, view):
                 issues.append(complete_issue(item, section, grade, location))
                 continue
             full = prose(item.get("detail") or item.get("title"))
-            summary = first_sentence(full) if current and section == 5 else full
+            summary = full
             if current:
                 refs = item.get("scope") if section >= 3 else item.get("refs")
                 names = unique(labels.get(".".join(p.split(".")[:2])) for p in refs or [] if isinstance(p, str))
@@ -287,15 +450,36 @@ def project(job, view):
                 action=prose(item.get("action")),
             ))
 
+    # Only explicit references in the receipt may connect findings to data rows.
+    def subject_of(row):
+        return (text(row.get("检测项目")), text(row.get("子项名称")))
+
+    subjects = Counter(subject_of(e["row"]) for e in view["core"])
+    transfers = {}
+    for issue in issues:
+        if issue["section"] == 4:
+            transfers.setdefault((issue["detail"], issue["basis"], issue["location"]["text"]), []).append(issue["key"])
     core = []
     for entry in view["core"]:
         row = entry["row"]
+        links = []
+        if complete:
+            for problem in display.rows(row.get("传递问题")):
+                identity = tuple(verbatim(problem.get(k)) for k in ("问题描述", "依据", "原件位置"))
+                match = transfers.get(identity, [])
+                if identity[0] and len(match) == 1:
+                    links.extend(match)
+            subject = subject_of(row)
+            if any(subject) and subjects[subject] == 1:
+                links.extend(i["key"] for i in issues if i["section"] == 4 and
+                             (i["project"], i["subproject"]) == subject)
         core.append(dict(
             item=" · ".join(unique((text(row.get("检测项目")), text(row.get("子项名称"))))),
             reportedRequirement=text(row.get("报告技术指标")),
             requirement=text(row.get("正确技术要求")),
             reported=text(row.get("报告实测值")),
-            recorded=text(row.get("记录原值")), recalculated=text(row.get("复算结果")),
+            recorded=verbatim(row.get("记录原值")), recalculated=verbatim(row.get("复算结果")),
+            **({"original": {k: v for k, v in row.items() if k not in ("来源页", "报告组")}} if complete else {}),
             indicator=" · ".join(unique(prose(row.get(k)) for k in ("指标填报", "指标比较"))),
             compliance=" · ".join(filter(None, [
                 prose(row.get("实测符合性")),
@@ -306,7 +490,7 @@ def project(job, view):
                 prose(row.get("单项判定")),
             ])),
             transfer=prose(row.get("错录核对")),
-            location=location(row.get("原件位置")), issues=[],
+            location=location(row.get("原件位置")), issues=unique(links),
         ))
 
     standards = []
@@ -356,8 +540,10 @@ def project(job, view):
     stages = view.get("coverage", [])
     extra = {}
     if current:
+        from . import v5_sources
         checks = []
-        for row in display.rows(audit.get("standardRows")):
+        checked = v5_sources.saved_versions(audit, scope) if complete else audit.get("standardRows")
+        for row in display.rows(checked):
             code = text(row.get("规范编号"))
             target = text(row.get("检索适用规范号"))
             checks.append(" · ".join(filter(None, (
@@ -374,6 +560,26 @@ def project(job, view):
         extra = dict(paginated=True, versionChecks=checks if complete else unique(checks))
         if complete:
             extra["fullText"] = True
+            extra["reading"] = dict(
+                citations=[dict(
+                    number=text(row.get("规范编号")),
+                    start=text(row.get("试验开始")), end=text(row.get("试验结束")),
+                    dateScope=text(row.get("日期范围来源")),
+                    dateSources=location("", row.get("日期来源页") or []),
+                    code=text(row.get("引用原文")) or text(row.get("规范编号")),
+                    field=text(row.get("栏位")) or text(row.get("用途")),
+                    effective=text(row.get("实施日期")), replaced=text(row.get("替代日期")),
+                    result=("版本适用" if row.get("核查结果") == "符合" else
+                            text(row.get("核查结果")) or text(row.get("编号版本核查")) or "无核查结果"),
+                    versionResult=text(row.get("编号版本核查")),
+                    location=location("", row.get("来源页") or []),
+                ) for row in display.rows(checked)] if not view["generalOnly"] else [],
+                standards=unique(s["code"] for s in standards if s["evidence"]),
+                process=[dict(dimension=k, content=verbatim(g["group"][k]))
+                         for g in view["groups"] for k in DIMENSIONS if g["group"].get(k)],
+                limited=bool(limited or pending or (scope and len(scope) < sum(d["pages"] for d in docs))),
+                historical=bool(job.plan.get("inactiveRevision") or job.plan.get("supersededBy")),
+            )
             absent = audit.get("unassignedIssues") or []
             if absent:
                 bounds += f"{len(absent)} 条意见未定位到报告，详见结论审查。"
@@ -450,8 +656,53 @@ def project(job, view):
     if current and multi:
         for profile, group in zip(profiles, display.rows((audit.get("modelRouting") or {}).get("reports"))):
             profile["报告位置"] = location("", group.get("pages"))["text"]
+    if complete:
+        reading = extra["reading"]
+        numbers = {issue["key"]: n for n, issue in enumerate(issues, 1)}
+        for issue in issues:
+            issue["number"] = numbers[issue["key"]]
+            issue["gradeLabel"] = GRADE_LABELS[issue["grade"]]
+            loc = issue["location"]
+            shown = {key: issue[key]
+                     for key in ("title", "detail", "basis", "project", "subproject", "listSummary")}
+            shown.update(number=issue["number"], gradeLabel=issue["gradeLabel"], notice=issue["notice"],
+                         location=dict(links=loc["links"], text="、".join(link["label"] for link in loc["links"])
+                                       or loc["text"]))
+            issue["display"] = shown
+        # Grade buckets are contiguous in the delivered order. Keep the same
+        # numbers in the PDF, the interactive list and the company annotations.
+        # Only link record pages explicitly identified in the corresponding data row.
+        for row, entry in zip(core, view["core"], strict=True):
+            refs = [ref for doc, ref in DOC_PAGE.findall(text(entry["row"].get("记录原值")))
+                    if (doc, ref) in doc_pages]
+            row["recordLinks"] = location("", refs)["links"]
+        reading["ranges"] = {}
+        start = 1
+        for grade in GRADES:
+            if counts[grade]:
+                end = start + counts[grade] - 1
+                reading["ranges"][grade] = str(start) if start == end else f"{start}–{end}"
+                start = end + 1
+        reading["calculations"], reading["excluded"] = technical_detail(audit)
+        reading["results"] = [verbatim(row["original"].get("单项判定")) or row["decision"]
+                              or verbatim(row["original"].get("实测符合性")) or row["transfer"] or row["indicator"]
+                              for row in core]
+        labels = [result + (" 详见问题 " + "、".join(str(numbers[k]) for k in row["issues"])
+                            if row["issues"] else "") for row, result in zip(core, reading["results"])]
+        reading["widths"] = column_widths(core, labels)
+        reading["standardIssues"] = []
+        if reading["citations"]:
+            versions = reading["versionReview"] = version_review(reading["citations"])
+            reading["standardIssues"] = standard_issues(versions)
+            sections[1]["message"] = (("试验日期 " + versions["period"] + "。" if versions["period"] else "")
+                                      + versions["summary"] + "\n".join(versions["exceptions"]))
+        elif not view["generalOnly"] and not any(i["section"] == 2 for i in issues):
+            sections[1]["message"] = "未取得逐项规范核查记录。"
+        reading["notice"] = ("历史版本，仅供查阅。" if reading["historical"] else
+                             "本次仅开展通用审查。" if view["generalOnly"] else
+                             "")
     ended = getattr(job, "ended", None)
-    return dict(
+    report = dict(
         name=job.name, state=job.state, generalOnly=view["generalOnly"],
         completed=datetime.fromtimestamp(ended, timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M") if ended else "",
         profiles=[r for r in profiles if r], documents=docs,
@@ -465,3 +716,15 @@ def project(job, view):
         actions=unique(issue["action"] for issue in issues),
         coreColumns=list(CORE_FIELDS), problemColumns=["等级与编号", "问题内容", "原件位置"] if complete else list(PROBLEM_FIELDS),
     )
+    if complete:
+        if reading.get("versionReview"):
+            report["standardSummary"] = reading["versionReview"]["summary"]
+        for bucket in report["counts"]:
+            bucket["label"] = GRADE_LABELS[bucket["grade"]]
+        breakdown = "、".join(f"{name} {count} 页" for name, count in material.items())
+        received = f"收到 {len(docs)} 份文件，共 {len(scope)} 页"
+        report["overview"] = received + ("（" + breakdown + "）" if breakdown else "") + f"，共 {len(issues)} 条正式意见"
+        if reading["standardIssues"]:
+            report["overview"] += f'，另有 {len(reading["standardIssues"])} 项规范异常'
+        reading["three_section_analysis"] = three_sections(report)
+    return report

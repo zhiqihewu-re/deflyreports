@@ -9,7 +9,7 @@ import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 
 import { BatchUpload as NewJob } from "./BatchUpload";
 import { Account, Admin, isAdminRegistration, isInstitutionJoin, Login } from "./Account";
-import { PlatformAccounts } from "./PlatformAccounts";
+
 import { Knowledge } from "./Knowledge";
 import { cache, api, useApp, money, date, elapsed, active } from "./api";
 import { TaskPage } from "./TaskPage";
@@ -21,6 +21,7 @@ import { Center, Appearance, Brand } from "./Center";
 import "./workplace.css";
 import "./task-page.css";
 import "./r2.css";
+import "./product.css";
 import {
   Plus,
   LayoutList,
@@ -99,7 +100,7 @@ function Rail({ prefs, page, space, route, start }) {
       >
         <Icon size={19} />
         <span>{label}</span>
-        {label === "问题与整改" && amount > 0 && (
+        {label === "问题库" && amount > 0 && (
           <span className="rail-number" title="列表统计中的正式问题数">
             {amount}
           </span>
@@ -120,7 +121,7 @@ function Rail({ prefs, page, space, route, start }) {
           aria-label="打开导航"
           onClick={() => drawer(true)}
         >
-          <Menu />
+          <Menu /><span>{({issues:"问题库",task:"审查报告",knowledge:"规范资料",cost:"用量与费用",settings:"模型设置",studio:"AI 工作室"})[page]||"任务中心"}</span>
         </button>
       )}
       {small && open && (
@@ -141,13 +142,13 @@ function Rail({ prefs, page, space, route, start }) {
         <a href="#home" aria-label="Defly">
           <Brand />
         </a>
-        {item("新建审查", Plus, false, () => start([]), true)}
+        {!prefs.platform && !prefs.external && item("新建审查", Plus, false, () => start([]), true)}
         <div className="rail-list">
           <h3>审查</h3>
           {item("任务中心", LayoutList, home && space === "ordinary", () =>
             change("ordinary"),
           )}
-          {link("issues", "问题与整改", ListChecks)}
+          {link("issues", "问题库", ListChecks)}
           {link("knowledge", "规范资料", Library)}
           {(allow.includes("professional") || allow.includes("studio")) && (
             <h3>专业工具</h3>
@@ -165,10 +166,10 @@ function Rail({ prefs, page, space, route, start }) {
           {link("cost", "用量与费用", Wallet)}
           {allow.includes("admin") &&
             prefs.role === "admin" &&
-            item(prefs.platform ? "平台账户管理" : "管理工作台", Shield, false, () => (location.href = prefs.platform ? "/platform/accounts" : "/admin"))}
+            item(prefs.platform ? "平台管理" : "机构管理", Shield, false, () => (location.href = "/admin"))}
         </div>
         <Appearance prefs={prefs} />
-        {link("settings", "个人设置", Settings)}
+        {prefs.role==="admin" && link("settings", "模型设置", Settings)}
         <Account prefs={prefs} />
         {!small && (
           <div className="rail-foot">
@@ -240,12 +241,11 @@ function App() {
     return () => window.removeEventListener("workspacechange", sync);
   }, []);
   const [route, routeSet] = useState(location.hash.slice(1) || "home"),
-    [newFiles, start] = useState<File[] | null>(null),
-    [q, search] = useState("");
+    [newFiles, start] = useState<File[] | null>(null);
   useEffect(() => {
     window.onhashchange = () => {
       routeSet(location.hash.slice(1) || "home");
-      if (location.hash !== "#list") search("");
+
       window.scrollTo(0, 0);
     };
   }, []);
@@ -258,7 +258,7 @@ function App() {
   const { data: jobs = [] } = useQuery({
     queryKey: ["jobs"],
     queryFn: () => api("jobs"),
-    enabled: !!prefs && location.pathname.startsWith("/admin"),
+    enabled: prefs?.role==="admin" && ["/admin","/admin/","/admin/register","/platform/accounts"].includes(location.pathname),
     refetchInterval: 5000,
   });
   if (!prefs)
@@ -285,7 +285,7 @@ function App() {
   const registration = isAdminRegistration();
   if (location.pathname.replace(/\/$/, "") === "/platform/accounts")
     return admin && prefs.platform ? (
-      <><PlatformAccounts prefs={prefs} />{toast && <div className="toast">{toast}</div>}</>
+      <><Admin prefs={prefs} jobs={jobs} />{toast && <div className="toast">{toast}</div>}</>
     ) : <p>此页面仅向平台管理员开放。<a href="/">返回工作台</a></p>;
   if (location.pathname.replace(/\/$/, "") === "/admin" || registration)
     return admin && (!registration || prefs.platform) ? (
@@ -319,16 +319,6 @@ function App() {
         id="content"
         className={page === "task" ? "wide" : ""}
       >
-        {page === "issues" && (
-          <input
-            type="search"
-            className="df-find"
-            aria-label="搜索问题库"
-            placeholder="搜索报告、问题或说明"
-            value={q}
-            onChange={(e) => search(e.target.value)}
-          />
-        )}
         {!prefs.config?.configured && page !== "settings" && (
           <div className="df-bar" role="status">
             <b>尚未配置机构模型服务</b>
@@ -350,7 +340,7 @@ function App() {
             <p>此账号未开放 AI 工作室</p>
           )
         ) : page === "issues" ? (
-          <Issues query={q} prefs={prefs} />
+          <Issues prefs={prefs} />
         ) : page === "knowledge" ? (
           <Knowledge prefs={prefs} />
         ) : page === "task" ? (
@@ -367,6 +357,7 @@ function App() {
           <Center
             key={ownerKey(prefs) + page}
             prefs={prefs}
+            professional={professional}
             page={page}
             start={start}
           />
@@ -376,7 +367,6 @@ function App() {
       </main>
       {newFiles && (
         <NewJob
-          professional={professional}
           files={newFiles}
           setFiles={start}
           prefs={prefs}

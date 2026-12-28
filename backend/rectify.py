@@ -1,15 +1,10 @@
-"""Batch intake and assignment of published issues."""
+"""Local file grouping and read-only lookup of published issues."""
 
-import json, re, time, tempfile
+import json, re, tempfile
 from pathlib import Path
-from fastapi import APIRouter, HTTPException, Request, UploadFile, Form
-from sqlalchemy.orm import Session
-from .accounts import User, Member, Grant, can_view, institution_roles, note
-from .store import db, Event
+from fastapi import HTTPException, UploadFile
 from .documents import batch_preview
 from .delivery import partition_delivery
-
-router = APIRouter(prefix="/api")
 
 
 def combined(s, j):
@@ -18,64 +13,6 @@ def combined(s, j):
 
 def primary(s, j):
     return list(enumerate(combined(s, j)))
-
-
-def assign(s, who, j, assignee):
-    if not assignee:
-        return ""
-    u = s.get(User, assignee)
-    m = s.get(Member, assignee)
-    if not u or not u.enabled or not m or m.tenant != who["tenant"] or m.role not in institution_roles:
-        raise HTTPException(422, "请选择本机构有效账号")
-    if not can_view(s, dict(tenant=m.tenant, id=m.user, role=m.role), j):
-        if m.role == "reviewer":
-            raise HTTPException(422, "审核员只处理本人提交的报告")
-        if who["role"] != "admin":
-            raise HTTPException(403, "请先由管理员授权此人访问该报告")
-        s.add(Grant(job=j.id, user=m.user, tenant=j.tenant))
-        note(s, who, "分派授权", j.id + " / " + u.id)
-    return u.name
-
-
-@router.put("/handling/{key}/{idx}")
-def handling(key: str, idx: int, data: dict, req: Request):
-    from .main import get
-
-    who = req.state.identity
-    with Session(db) as s, s.begin():
-        j = get(s, who, key, True)
-        if j.plan.get("engine")!="V5.1" or j.plan.get("supersededBy") or j.plan.get("inactiveRevision"):
-            raise HTTPException(409, "旧版本已失效")
-        cards = combined(s, j)
-        if not 0 <= idx < len(cards):
-            raise HTTPException(404)
-        opinion = cards[idx]["opinionId"]
-        old = j.decisions.get(opinion, {})
-        if old.get("state") != "已转整改" or (
-            who["role"] == "member" and old.get("assignee") != who["id"]
-        ):
-            raise HTTPException(403)
-        if not str(data.get("note", "")).strip():
-            raise HTTPException(422, "请填写说明")
-        item = {
-            **old,
-            "response": str(data["note"]),
-            "handled": who["user"],
-            "updated": time.time(),
-        }
-        j.decisions = {**j.decisions, opinion: item}
-        from .issues import update
-
-        update(s, j, idx)
-        s.add(
-            Event(
-                job=j.id,
-                stage="处理说明",
-                message=f"{opinion} " + who["user"],
-                more=item,
-            )
-        )
-        return item
 
 
 TOKEN = re.compile(
@@ -181,11 +118,10 @@ def group_files(items):
     return [{k: v for k, v in r.items() if k != "tokens"} for r in groups]
 
 
-@router.post("/grouping")
-def group_upload(files: list[UploadFile], folders: str = Form("[]")):
+def group_upload(files: list[UploadFile], folders: str = "[]"):
     try:
         roots = json.loads(folders)
-        if not isinstance(roots, list):
+        if not isinstance(roots, list) or (roots and len(roots)!=len(files)) or not all(isinstance(x, str) for x in roots):
             raise ValueError
     except ValueError:
         raise HTTPException(422, "目录清单格式无效")

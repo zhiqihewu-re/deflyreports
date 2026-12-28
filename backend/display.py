@@ -35,13 +35,6 @@ def text(v):
 def fields(row, keys):
     return {k:text(row.get(k)) for k in keys.split() if text(row.get(k))}
 
-def brief(s):
-    s=text(s)
-    # Preserve the whole first sentence or signal that the full text is available.
-    if len(s)<=110:return s
-    m=re.search(r"[。！？]\s*",s)
-    return s[:m.end()]+"…" if m and m.end()<=110 else ""
-
 _OK={"正常","正确","符合","合格","一致","未发现错误","未见异常","无错录","无误","通过","无异常","满足","符合要求","符合规范要求","符合规定","核实一致"}
 _BAD={"错误","不符合","不合格","不一致","错录","填报错误","判定错误","异常","有误","不正确","存在错误","存在错录","超限","不满足","不通过","不符合要求","不符合规范要求","不符合规定"}
 _LIMIT=re.compile(r"未(?:能)?(?:核实|确认|核对|验证)|无法|不能确定|待(?:核实|确认|核对|复核)|不足|不充分|不完整|不确定|存疑|尚需|需复核")
@@ -294,7 +287,7 @@ def project(job, data):
     for f in result["findings"]:
         section=next((i for i,s in enumerate(sections,1) if s.get("section")==f.get("section")),0)
         kind=f.get("kind") if f.get("classification")=="llm" and f.get("kind") in delivery.KINDS else "未分类"
-        issues.append(dict(f,sectionNo=section,kind=kind,brief=f.get("detail") if a.get("回执协议版本") in review_summary.FULL_RECEIPTS else brief(f.get("detail"))))
+        issues.append(dict(f,sectionNo=section,kind=kind,brief=f.get("detail")))
     def same_pages(x,y):
         return bool(x and y and set(x)==set(y))
     records=rows(a.get("modelResults"))

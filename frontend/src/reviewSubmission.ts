@@ -42,7 +42,7 @@ export async function reserveSubmission(
     reading.onsuccess = () => {
       try {
         if (reading.result !== expected) {
-          throw new Error("其他窗口已提交任务，请先核对任务列表，再重新预估。");
+          throw new Error("其他窗口已提交任务，请先核对任务列表，再重新打开上传窗口。");
         }
         reserve();
         records.put(nonce, owner);

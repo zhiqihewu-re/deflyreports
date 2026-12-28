@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend import accounts, intake, jobs, main, model_usage, store, studio, v4_meter
+from backend import accounts, jobs, main, model_usage, store, studio, v4_meter
 from backend.integration.registry import Tenant
 from backend.integration.access import digest
 from backend.integration.import_legacy import snapshot, stage_client
@@ -90,13 +90,15 @@ class TenantDispatch(unittest.TestCase):
         payload = pdf()
         files = {"files": ("fixture-report.pdf", payload, "application/pdf")}
         params = {"options": json.dumps({"limits": limits})}
-        estimate = bob.post("/api/review/estimate", files=files, data=params)
-        self.assertEqual(estimate.status_code, 200, estimate.text)
-        self.assertTrue(estimate.json()["measurementOnly"])
-        reply = bob.post("/api/jobs", files=files, data={
-            **params, "estimateId": estimate.json()["estimateId"], "budgetPolicy": "advisory-v1", "nonce": "bob-1",
-        })
+        self.assertIn(bob.post("/api/review/estimate", files=files, data=params).status_code, (404,405))
+        submission = {**params, "protocol":"direct-v1", "nonce":"bob-1"}
+        reply = bob.post("/api/jobs", files=files, data=submission)
         self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertTrue(reply.json()["simulated"])
+        self.assertNotIn("costRange", reply.json()["plan"]["estimate"])
+        recovered = bob.post("/api/review/recover", json={"nonce":"bob-1"})
+        self.assertEqual(recovered.json()["id"], reply.json()["id"])
+        self.assertTrue(bob.post("/api/jobs", files=files, data=submission).json()["reusedPaymentSubmission"])
         owned = reply.json()["id"]
         version = reply.json()["plan"]["modelVersion"]
         for path in ("", "/file/0", "/status", "/stage-results", "/stream", "/business-stream"):
@@ -218,7 +220,6 @@ class TenantDispatch(unittest.TestCase):
                     s.add(accounts.Member(user=root, tenant="fixture-a", role="admin"))
                 with self.assertRaises(IntegrityError), Session(store.db) as s, s.begin():
                     s.add(Tenant(client=staged, external_id="duplicate-bind", organization="fixture-a"))
-            intake._previews.clear()
             if os.getenv("DEFLY_TEST_REDIS_HOST") == "cache-fixture":
                 import redis
 
@@ -263,6 +264,17 @@ class TenantDispatch(unittest.TestCase):
             self.assertEqual(saas.get(f"/api/integration/result/{ids['T-B']}", headers=key).status_code, 200)
         self.assertEqual(alice.delete("/api/review/config").status_code, 200)
         self.assertEqual(bob.get("/api/review/config").json()["profileName"], "平台新版")
+
+
+        batch = [("files", (title, payload, "application/pdf")) for title in ("报告A.pdf", "报告B.pdf")]
+        multi = bob.post("/api/jobs", files=batch, data={**submission,"nonce":"two-reports"})
+        self.assertEqual(multi.status_code,200,multi.text)
+        self.assertEqual(len(multi.json()["ids"]),2)
+        status = bob.get("/api/jobs/" + multi.json()["ids"][0] + "/status")
+        self.assertEqual(status.status_code, 200, status.text)
+        self.assertEqual(len(status.json()["stages"]), 5)
+        self.assertEqual(bob.post("/api/review/recover",json={"nonce":"two-reports"}).json()["ids"],multi.json()["ids"])
+        self.assertEqual(bob.post("/api/jobs",files=files,data={**submission,"nonce":"two-reports"}).status_code,409)
 
 
 if __name__ == "__main__":

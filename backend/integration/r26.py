@@ -11,7 +11,6 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from . import bridge
-from .projection import UnclassifiedIssue
 from .store import END, stamp
 
 
@@ -102,11 +101,7 @@ class LabConsumer:
             except (HTTPException, ValueError, OSError, RuntimeError) as exc:
                 # A missing binding or an unpublishable result must not block other jobs.
                 # Never persist provider exceptions, local paths, or authenticated URLs.
-                reason = (
-                    "classification"
-                    if isinstance(exc, UnclassifiedIssue)
-                    else type(exc).__name__
-                )
+                reason = type(exc).__name__
                 with self.store.tx() as c:
                     c.execute(
                         "INSERT OR IGNORE INTO holds VALUES(?,?,?)",

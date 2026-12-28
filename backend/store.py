@@ -132,7 +132,7 @@ class Job(Base):
             simulated=self.simulated,
             usageSource=self.usage_source,
             pending=pending,
-            plan={k: v for k, v in self.plan.items() if k not in ("budget","change")},
+            plan={k: v for k, v in self.plan.items() if k not in ("budget","change","submission")},
         )
 
 

@@ -1,309 +1,220 @@
-import { sections as titles } from "./FiveSections";
-import { useState, useEffect } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { api, download, refresh, useApp, date } from "./api";
-const states = ["未处理", "已确认", "已驳回", "已转整改", "已回复"];
-const kinds = ["虚假", "不实", "不规范", "其他", "未分类"];
-const sections = {
-  ...Object.fromEntries(titles.map((t) => [t, t])),
-  通用: "通用审查",
-  标准: "规范号及版本审查",
-  技术: "试验条件及方法符合性审查",
-  数据: "报告核心数据审查",
-  结论: "报告结论审查",
+import { api, download, useApp } from "./api";
+import { ownerKey } from "./Delivery";
+import { gradeLabel } from "./reviewLabels";
+import { sections } from "./FiveSections";
+
+const initial = {
+  q: "",
+  alerts: false,
+  days: "",
+  kind: "",
+  topic: "",
+  offset: 0,
+  job: "",
+  anchor: "",
+  y: 0,
 };
-
-function Handle({ entry: e, prefs }) {
-  const [state, choose] = useState(""),
-    [note, edit] = useState(""),
-    [assignee, assign] = useState(""),
-    [busy, wait] = useState(false);
-  const { notify } = useApp();
-  const canReply =
-    ["已转整改", "已回复"].includes(e.state) &&
-    (prefs.role !== "member" || e.responsible === prefs.user);
-  const actions = ["admin", "reviewer"].includes(prefs.role)
-    ? states.slice(1, 4)
-    : [];
-  if (canReply) actions.push("回复整改");
-  if (e.readOnly) return <small>历史任务只读</small>;
-  if (!actions.length) return null;
-  async function save(event) {
-    event.preventDefault();
-    if (
-      !state ||
-      (["已驳回", "回复整改"].includes(state) && !note.trim()) ||
-      busy
-    )
-      return;
-    wait(true);
+const grades = ["", "虚假", "不实", "不规范", "其他", "未分类"];
+export function Issues({ prefs }) {
+  const key = ownerKey(prefs) + ":issues";
+  const [filters, set] = useState(() => {
     try {
-      const reply = state === "回复整改";
-      await api(
-        reply
-          ? "handling/" + e.job + "/" + e.idx
-          : "jobs/" + e.job + "/decisions/" + e.idx,
-        reply
-          ? { note }
-          : { state, note, ...(state === "已转整改" ? { assignee } : {}) },
-        "PUT",
-      );
-      choose("");
-      edit("");
-      assign("");
-      notify("已保存处理记录");
-      refresh();
+      return { ...initial, ...JSON.parse(sessionStorage.getItem(key) || "{}") };
     } catch {
-    } finally {
-      wait(false);
+      return initial;
     }
-  }
-  return (
-    <form onSubmit={save}>
-      <div className="wrap">
-        {actions.map((x) => (
-          <button
-            disabled={busy}
-            type="button"
-            key={x}
-            className={state === x ? "soft" : ""}
-            onClick={() => choose(state === x ? "" : x)}
-          >
-            {{ 已确认: "确认问题", 已驳回: "驳回问题", 已转整改: "转整改" }[
-              x
-            ] || x}
-          </button>
-        ))}
-      </div>
-      {state && (
-        <fieldset disabled={busy} className="stack">
-          {state === "已转整改" && (
-            <>
-              <label>
-                整改负责人
-                {prefs.assignees?.length ? (
-                  <select
-                    value={assignee}
-                    required
-                    onChange={(ev) => assign(ev.target.value)}
-                  >
-                    <option value="">选择本机构账号</option>
-                    {prefs.assignees.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.name}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    value={assignee}
-                    required
-                    onChange={(ev) => assign(ev.target.value)}
-                    placeholder="本机构用户 ID"
-                  />
-                )}
-              </label>
-              {prefs.role === "admin" && (
-                <small>转整改会授予负责人查看本报告的权限。</small>
-              )}
-            </>
-          )}
-          <label>
-            {state === "回复整改" ? "整改回复" : "处理说明"}
-            <textarea
-              value={note}
-              onChange={(ev) => edit(ev.target.value)}
-              maxLength={1500}
-              required={["已驳回", "回复整改"].includes(state)}
-            />
-          </label>
-          <div>
-            <button
-              className="primary"
-              disabled={["已驳回", "回复整改"].includes(state) && !note.trim()}
-            >
-              保存处理记录
-            </button>
-          </div>
-        </fieldset>
-      )}
-    </form>
-  );
-}
-
-export function Issues({ query, prefs }) {
-  const [filters, set] = useState({
-      topic: "",
-      state: "",
-      owner: "",
-      kind: "",
-      mine: false,
-    }),
-    [offset, move] = useState(0);
-  useEffect(() => move(0), [query]);
-  function apply(k, v) {
-    set({ ...filters, [k]: v });
-    move(0);
-  }
-  const { mine, ...rest } = filters;
-  const params = new URLSearchParams({
-    ...rest,
-    current: "true",
-    mine: String(mine),
-    q: query,
   });
-  const url = "issues?" + params.toString();
-  const { data, error, isFetching } = useQuery({
-    queryKey: ["issues", url, offset],
+  function patch(change) {
+    const next = { ...filters, offset: 0, anchor: "", y: 0, ...change };
+    set(next);
+    sessionStorage.setItem(key, JSON.stringify(next));
+  }
+  const { notify } = useApp();
+  const { q, kind, topic, offset, job } = filters;
+  const { alerts, days } = filters;
+  const [search, setSearch] = useState(q);
+  useEffect(()=>{
+    const timer=setTimeout(()=>setSearch(q),250);
+    return ()=>clearTimeout(timer);
+  },[q]);
+  const since = days ? String(Math.floor(Date.now()/60000)*60 - Number(days)*86400) : "0";
+  const url = alerts ? "issues/standards?" + new URLSearchParams({q:search,job,since})
+    : "issues?" + new URLSearchParams({ q:search, kind, topic, job, since, current: "true" });
+  const { data, error } = useQuery({
+    queryKey: ["issues", key, url, offset],
     queryFn: () => api(url + "&offset=" + offset),
-    refetchInterval: 15000,
   });
+  useLayoutEffect(() => {
+    if (data && filters.anchor) window.scrollTo(0, filters.y);
+  }, [!!data]);
+  function remember() {
+    sessionStorage.setItem(ownerKey(prefs) + ":return", "issues");
+    sessionStorage.setItem(
+      key,
+      JSON.stringify({ ...filters, anchor: "issue", y: scrollY }),
+    );
+  }
   return (
-    <div className="stack rv">
+    <div className="stack rv issue-register">
       <div className="row title">
-        <h1>问题与整改</h1>
+        <h1>问题库</h1>
         <button
-          className="primary"
-          disabled={!data?.total}
-          onClick={() => download(url + "&fmt=xlsx", "问题与整改.xlsx")}
+          disabled={!data?.total || search!==q}
+          onClick={() =>
+            download(url + "&fmt=xlsx", alerts?"规范核查.xlsx":"审查问题清单.xlsx").catch((e) =>
+              notify(e.message),
+            )
+          }
         >
-          导出筛选结果
+          导出 Excel
         </button>
       </div>
       <section className="panel padded stack">
-        <div className="rv-fields">
-          {[
-            ["topic", "审查板块", Object.keys(sections)],
-            ["state", "处理状态", states],
-            ["owner", "负责人", data?.owners || []],
-          ].map(([k, label, opts]: any) => (
-            <label key={k}>
-              {label}
-              <select
-                value={filters[k]}
-                onChange={(e) => apply(k, e.target.value)}
-              >
-                <option value="">全部</option>
-                {[
-                  ...new Set<string>([...opts, filters[k]].filter(Boolean)),
-                ].map((t) => (
-                  <option key={t} value={t}>
-                    {k === "topic"
-                      ? titles.includes(t)
-                        ? t
-                        : "历史 · " + sections[t]
-                      : t}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ))}
-          <label>
-            <input
-              type="checkbox"
-              checked={mine}
-              onChange={(e) => apply("mine", e.target.checked)}
-            />
-            仅分派给我
-          </label>
+        <div className="df-tabs">
+          <button aria-pressed={!alerts} onClick={()=>patch({alerts:false})}>正式意见</button>
+          <button aria-pressed={alerts} onClick={()=>patch({alerts:true,kind:"",topic:""})}>规范核查</button>
+        </div>
+        <div className="wrap issue-tools">
+          <select aria-label="任务创建时间" value={days} onChange={e=>patch({days:e.target.value})}>
+            <option value="">全部时间</option>
+            {[7,30,90].map(n=><option value={n} key={n}>近 {n} 天</option>)}
+          </select>
+          <input
+            type="search"
+            className="df-find"
+            aria-label="搜索问题库"
+            placeholder={alerts?"搜索报告、规范编号或日期":"搜索报告、问题或说明"}
+            value={q}
+            onChange={(e) => patch({ q: e.target.value })}
+          />
+          {!alerts && <select
+            aria-label="审查板块"
+            value={topic}
+            onChange={(e) => patch({ topic: e.target.value })}
+          >
+            <option value="">全部板块</option>
+            {[
+              ...new Set(
+                [...(data?.topics || sections), topic].filter(Boolean),
+              ),
+            ].map((s: string) => (
+              <option key={s} value={s}>{s} {data?.topicCounts?.[s]}</option>
+            ))}
+          </select>}
+          {!!job && <span>当前报告</span>}
+          {(q || kind || topic || job || days) && (
+            <button onClick={() => patch({...initial,alerts})}>重置</button>
+          )}
         </div>
         <div className="wrap">
-          {["", ...kinds].map((k) => (
+          {alerts ? <><span>共 {data?.total ?? "—"} 项，不计入正式意见</span>{data?.frequency?.map(([code,count])=><button key={code} onClick={()=>patch({q:code})}>{code} · {count}</button>)}</> : grades.map((k) => (
             <button
               key={k}
-              className={filters.kind === k ? "soft" : ""}
-              onClick={() => apply("kind", k)}
+              aria-pressed={kind === k}
+              onClick={() => patch({ kind: k })}
             >
-              {k || "全部分类"}{" "}
-              {k && data
+              {gradeLabel(k) || "全部"}{" "}
+              {data
                 ? (k === "未分类"
                     ? data.classificationMissing
-                    : data.counts[k]) || 0
+                    : k
+                      ? data.counts[k]
+                      : (Object.values(data.counts) as number[]).reduce(
+                          (n: number, x: number) => n + x,
+                          Number(data.classificationMissing || 0),
+                        )) || 0
                 : ""}
             </button>
           ))}
         </div>
-        <small>
-          当前有效版本 · 匹配 {data?.total ?? "—"} 条 · 分类未返回{" "}
-          {data?.classificationMissing || 0} 条，单独列为未分类
-        </small>
-        {!!data?.historicalCount && (
-          <p>
-            另有 {data.historicalCount}{" "}
-            条历史意见，未计入当前正式意见。请到原报告或更正版查看历史意见与人工处理。
-          </p>
-        )}
       </section>
-      {error && <p>{error.message}</p>}
-      {!data && isFetching && <p>正在读取问题…</p>}
-      {data?.items.map((e) => (
-        <article className="panel padded stack" key={e.job + "-" + e.opinionId}>
-          <div className="row wrap">
-            <a href={"#task/" + e.job + (/^V51-/.test(e.opinionId) ? "/review/0/" + e.opinionId : "/" + e.idx)}>
-              {e.name} ↗
-            </a>
-            <small>{date(e.created)}</small>
-          </div>
-          <div className="wrap">
-            {e.classification === "classification_unavailable" || !e.kind ? (
-              <span className="tag amber">未分类</span>
-            ) : (
-              <span className="tag blue">{e.kind}</span>
+      {error && <p role="alert">{error.message}</p>}
+      {!error && !data && <p>正在读取问题…</p>}
+      {data?.items.map((e, i) => {
+        if(alerts)return <article className="panel padded stack" key={e.job+"-"+i}>
+          <div className="row issue-report"><strong>{e.name}</strong>{!job && <button onClick={()=>patch({job:e.job})}>只看本报告</button>}</div>
+          <a className="finding-heading" onClick={remember} href={"#task/"+e.job+"/review/2/"+(e.number?e.number+"/":"")+"issues"}>{e.number}　{e.title}　{e.actual}</a>
+          <p>{[e.position,e.period && "试验日期 "+e.period,e.effective && "实施 "+e.effective,e.replaced && "替代 "+e.replaced].filter(Boolean).join(" · ")}</p>
+          {e.basis && <small>日期依据　{e.basis}</small>}
+        </article>;
+        const href =
+          "#task/" +
+          e.job +
+          (/^V51-/.test(e.opinionId)
+            ? "/review/" + (e.section || 0) + "/" + e.opinionId
+            : "/" + e.idx) +
+          "/issues";
+        return (
+          <article
+            className="panel padded stack"
+            key={e.job + "-" + e.opinionId}
+          >
+            {(!i || data.items[i - 1].job !== e.job) && (
+              <div className="row issue-report">
+                <strong>{e.name}</strong>
+                {!job && (
+                  <button onClick={() => patch({ job: e.job })}>
+                    只看本报告
+                  </button>
+                )}
+              </div>
             )}
-            <span>{sections[e.topic] || e.topic}</span>
-            <b>{e.title}</b>
-          </div>
-          {e.actual !== e.title && <p>{e.actual}</p>}
-          <details>
-            <summary>要求、影响与依据</summary>
-            {[
-              e.expected,
-              e.impact,
-              e.action,
-              e.basis,
-              e.position,
-              e.reason,
-            ].map(
-              (x, i) =>
-                x && (
-                  <p key={i}>
-                    <b>
-                      {
-                        [
-                          "正确要求",
-                          "影响",
-                          "改法",
-                          "依据",
-                          "原件位置",
-                          "分类理由",
-                        ][i]
-                      }
-                      　
-                    </b>
-                    {x}
-                  </p>
-                ),
-            )}
-          </details>
-          <div>
-            <span className="tag">{e.state}</span>　{e.responsible}　{e.note}
-            {e.response && <p>整改回复　{e.response}</p>}
-          </div>
-          <Handle entry={e} prefs={prefs} />
-        </article>
-      ))}
-      {data && !data.items.length && (
-        <div className="empty">暂无匹配的问题</div>
-      )}
+            <div className="register-entry">
+              <span className="issue-kind" data-kind={e.kind}>
+                {e.number ? e.number + ". " : ""}
+                {e.gradeLabel || gradeLabel(e.kind)}
+              </span>
+              <div>
+                <a className="finding-heading" href={href} onClick={remember}>
+                  {e.title || e.actual}
+                </a>
+                {e.project && <p>{e.project}</p>}
+                {e.actual !== e.title && <p>{e.actual}</p>}
+                <small>
+                  {e.topic}　
+                  <a href={href} onClick={remember}>
+                    {e.position || "查看详情"}
+                  </a>
+                </small>
+                {(e.basis ||
+                  e.expected ||
+                  e.impact ||
+                  e.action ||
+                  e.reason) && (
+                  <details>
+                    <summary>核查依据</summary>
+                    {[e.basis, e.expected, e.impact, e.action, e.reason].map(
+                      (v, i) => v && <p key={i}>{v}</p>,
+                    )}
+                  </details>
+                )}
+              </div>
+            </div>
+          </article>
+        );
+      })}
+      {data && !data.items.length && <p className="empty">{alerts?"暂无匹配的规范提醒":"暂无匹配的问题"}</p>}
       {(offset > 0 || data?.total > 30) && (
-        <div className="row">
-          <button disabled={!offset} onClick={() => move(offset - 30)}>
+        <div className="df-pager">
+          <span>共 {data?.total} 条</span>
+          <button
+            disabled={!offset}
+            onClick={() => {
+              patch({ offset: offset - 30 });
+              window.scrollTo(0, 0);
+            }}
+          >
             上一页
           </button>
           第 {1 + offset / 30} 页
           <button
             disabled={!data || offset + 30 >= data.total}
-            onClick={() => move(offset + 30)}
+            onClick={() => {
+              patch({ offset: offset + 30 });
+              window.scrollTo(0, 0);
+            }}
           >
             下一页
           </button>

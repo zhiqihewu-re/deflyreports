@@ -1,5 +1,5 @@
-import { CapacityAdmin } from "./Capacity";
-import { SwitchSpace } from "./Workspace";
+import { PlatformAccounts } from "./PlatformAccounts";
+
 import { Knowledge } from "./Knowledge";
 import { IntegrationAdmin } from "./IntegrationAdmin";
 import { useEffect, useState } from "react";
@@ -116,7 +116,12 @@ export function Login() {
         sessionChanged();
       }
       if (joining) location.replace("/");
-      else location.reload();
+      else if(location.pathname==="/" && !location.hash){
+        const account=await api("settings");
+        sessionStorage.removeItem("review-space");
+        if(account.role==="admin")location.replace("/admin");
+        else {history.replaceState(null,"","/#list");location.reload()}
+      }else location.reload();
     } catch (err: any) {
       sessionStorage.removeItem("token");
       setError(
@@ -231,7 +236,7 @@ function Popup({ title, children, close }) {
   );
 }
 
-import {Brand} from "./Center";
+import {Brand,Center} from "./Center";
 export function Account({ prefs }) {
   const [show, open] = useState(false),
     [error, setError] = useState("");
@@ -331,8 +336,8 @@ export function Admin({ prefs, jobs }) {
     queryFn: () => api("admin"),
     enabled: prefs.role === "admin",
   });
-  const [page, tab] = useState("users"),
-    [tenant, select] = useState(prefs.tenant),
+  const [page, tab] = useState(()=>location.hash.slice(1)||(prefs.platform&&!isAdminRegistration()?"platform":"users")),
+    [tenant, select] = useState(()=>prefs.platform&&sessionStorage.getItem("admin-org:"+prefs.id)||prefs.tenant),
     [busy, wait] = useState(false),
     [dialog, edit] = useState<any>(() =>
       prefs.platform && isAdminRegistration()
@@ -341,6 +346,11 @@ export function Admin({ prefs, jobs }) {
     ),
     [message, notify] = useState(""),
     [search, find] = useState("");
+  useEffect(()=>{
+    const sync=()=>tab(location.hash.slice(1)||(prefs.platform?"platform":"users"));
+    window.addEventListener("hashchange",sync);return ()=>window.removeEventListener("hashchange",sync);
+  },[prefs.platform]);
+  useEffect(()=>{if(prefs.platform)sessionStorage.setItem("admin-org:"+prefs.id,tenant)},[tenant]);
   if (prefs.role !== "admin")
     return (
       <div className="ac-login">
@@ -360,15 +370,16 @@ export function Admin({ prefs, jobs }) {
     users = d.users.filter((u) => u.tenant === tenant),
     usage = d.usage.find((u) => u.tenant === tenant);
   const pages = {
+    ...(prefs.platform?{platform:"机构与账号"}:{}),
     users: "用户与权限",
-    org: "机构与注册",
+    org: "注册策略",
     ...(prefs.platform ? { integration: "公司集成" } : {}),
-    knowledge: "知识库与索引",
-    jobs: "任务与运行",
+    knowledge: "规范资料",
+    jobs: "任务管理",
     plans: "方案授权",
-    capacity: "审查容量",
+
     usage: "用量与费用",
-    services: "系统服务",
+    services: "模型与服务",
     audit: "操作审计",
   };
   async function run(action, values = {}) {
@@ -403,10 +414,10 @@ export function Admin({ prefs, jobs }) {
     <div className="ac-admin">
       <div className="ac-bar">
         <div className="ac-brand">
-          <Brand/> 管理工作台
+          <Brand/> {prefs.platform?"平台管理":"机构管理"}
         </div>
         <div className="ac-row">
-          <SwitchSpace prefs={prefs} current="admin" />
+
           <a href="/">
             <ArrowLeft size={15} />
             返回工作台
@@ -414,33 +425,34 @@ export function Admin({ prefs, jobs }) {
           <Account prefs={prefs} />
         </div>
       </div>
-      <div className="ac-shell">
-        <nav>
+      <div className="ac-shell management-shell">
+        <nav aria-label="管理功能">
           {Object.entries(pages).map(([k, v]) => (
             <button
               key={k}
-              className={k === page ? "ac-picked" : ""}
+              aria-current={k===page?"page":undefined} className={k === page ? "ac-picked" : ""}
               onClick={() => {
                 notify("");
-                tab(k);
+                location.hash=k;tab(k);find("");
               }}
             >
               {v}
             </button>
           ))}
         </nav>
-        <div className="ac-body">
-          <div className="ac-context">
+        <main className="ac-body">
+          {page!=="platform"&&<div className="ac-context">
             <Building2 size={18} />
             {specific && prefs.platform ? (
               <select
                 aria-label="管理机构"
                 value={tenant}
                 onChange={(e) => {
-                  select(e.target.value);
+                  select(e.target.value);find("");
                   notify("");
                 }}
               >
+                {!org&&<option value={tenant}>请选择机构</option>}
                 {d.orgs.map((o) => (
                   <option value={o.id} key={o.id}>
                     {o.name}
@@ -452,16 +464,20 @@ export function Admin({ prefs, jobs }) {
               <b>{prefs.organization || prefs.tenant}</b>
             )}
             <small>
-              {specific ? "当前管理机构" : "当前登录机构"}　/　{prefs.label}
+              {specific ? "当前管理机构" : page==="integration"?"平台范围": "仅当前登录机构"}　/　{prefs.label}
             </small>
-          </div>
+          </div>}
           {message && (
             <p className="ac-notice" role="status">
               {message}
             </p>
           )}
-          {page === "capacity" ? (
-            <CapacityAdmin />
+          {page === "platform" && prefs.platform ? (
+            <PlatformAccounts selected={tenant} select={select}/>
+          ) : page==="jobs" ? (
+            <Center prefs={prefs} page="list" start={()=>{}} management/>
+          ) : specific&&!org ? (
+            <p>请选择可管理的机构。</p>
           ) : page === "integration" && prefs.platform ? (
             <IntegrationAdmin orgs={d.orgs} />
           ) : page === "plans" ? (
@@ -593,20 +609,6 @@ export function Admin({ prefs, jobs }) {
                   <p>邮件服务未配置。密码找回采用管理员发放的一次性重置码。</p>
                 </section>
               )}
-              {page === "jobs" && (
-                <section className="panel padded">
-                  {jobs.map((j) => (
-                    <div key={j.id} className="ac-person">
-                      <a href={"/#task/" + j.id}>{j.name}</a>
-                      <small>
-                        {j.state} · {elapsed(j)} · {j.tokens} Token ·{" "}
-                        {money(j.cost)}
-                      </small>
-                    </div>
-                  ))}
-                  {!jobs.length && <p>暂无任务</p>}
-                </section>
-              )}
               {page === "usage" && (
                 <section className="panel padded">
                   <h3>{org.name} · 审查任务累计</h3>
@@ -641,7 +643,7 @@ export function Admin({ prefs, jobs }) {
               )}
             </>
           )}
-        </div>
+        </main>
       </div>
       {dialog && (
         <Popup title={dialog.administrator ? "创建管理员" : labels[action]} close={() => edit(null)}>

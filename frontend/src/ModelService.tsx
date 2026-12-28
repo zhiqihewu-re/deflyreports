@@ -258,7 +258,7 @@ export function ModelService({ c, set, endpoint = "review/models" }) {
             {c.provider === "qwen" ? "，含思考模式" : ""}
           </label>
           <small>
-            未确认可先保存，审查预估会提示能力缺口并阻止提交。请同步核对单价。
+            请核对模型读图、结构化输出能力和计费单价。
           </small>
         </>
       )}

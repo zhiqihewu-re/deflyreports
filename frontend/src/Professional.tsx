@@ -16,7 +16,7 @@ export function Professional({ job, initialIndex, handling = undefined as any })
     [group, selectGroup] = useState(
       fs[index]?.groupIds?.[0] || groups[0]?.groupId,
     ),
-    [tab, choose] = useState(v4 && initialIndex < 0 ? "五板块" : "问题"),
+    [tab, choose] = useState(v4 && initialIndex < 0 ? "详细审查" : "问题"),
     [position, locate] = useState<string>(fs[index]?.refs?.[0] || "");
   const issue = fs[index],
     calc = groups.find((g) => g.groupId === group),
@@ -105,7 +105,7 @@ export function Professional({ job, initialIndex, handling = undefined as any })
           {[
             "问题",
             "规范",
-            ...(v4 ? ["五板块"] : []),
+            ...(v4 ? ["详细审查"] : []),
             ...(a.preparation || v4 ? ["数据准备"] : []),
             ...(job.plan?.engine === "V5.1" || a.engine === "V5.1" ? [] : ["重算中心"]),
             "执行",
@@ -119,7 +119,7 @@ export function Professional({ job, initialIndex, handling = undefined as any })
             </button>
           ))}
         </div>
-        {tab === "五板块" && <FiveSections job={job} locate={locate} handling={handling} />}
+        {tab === "详细审查" && <FiveSections job={job} locate={locate} handling={handling} />}
         {tab === "数据准备" && (
           <Preparation audit={a} {...{ locate, showGroup }} />
         )}

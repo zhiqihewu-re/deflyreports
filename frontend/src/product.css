@@ -1,0 +1,875 @@
+/* 共用工作台版式，主题色与密度由 workplace.css 提供。 */
+:root {
+  --ui-title: clamp(21px, 2vw, 26px);
+  --ui-section: 18px;
+  --ui-subject: 15px;
+  --ui-note: 13px;
+  --ui-caption: 12px;
+  --ui-rule: 1px solid var(--df-line);
+  --ui-space: clamp(12px, var(--df-pad), 18px);
+}
+body,
+.df-shell,
+.ac-admin,
+.ac-login {
+  background: var(--df-paper);
+  color: var(--df-ink);
+}
+.df-shell .rail {
+  background: var(--df-bg);
+}
+.df-shell .rail .rail-new {
+  background: var(--df-paper);
+  color: var(--df-ink);
+  border: var(--ui-rule);
+}
+.df-shell .rail .rail-new:hover {
+  color: var(--df-accent);
+}
+:is(.df-shell, .ac-admin, .ac-login, .dialog) :where(h1, h2, h3) {
+  color: var(--df-ink);
+  line-height: 1.4;
+  letter-spacing: normal;
+}
+h1,
+.df-heading h1 {
+  font-size: var(--ui-title);
+}
+h2 {
+  font-size: var(--ui-section);
+}
+small {
+  color: var(--df-muted);
+}
+button,
+input,
+textarea,
+select,
+.btn,
+.df-tools > label {
+  border-radius: 6px;
+}
+:where(a, button, summary, input, select, textarea):focus-visible {
+  outline: 2px solid var(--df-accent);
+  outline-offset: 2px;
+}
+.ac-login {
+  background: var(--df-bg);
+}
+.ac-login .ac-card,
+.ac-popup,
+.dialog,
+.dialog.df-intake {
+  border-radius: 10px;
+  background: var(--df-paper);
+  color: var(--df-ink);
+  border: var(--ui-rule);
+  box-shadow: 0 8px 32px #102e5212;
+}
+:is(.df-shell, .ac-admin) main :is(.panel, .df-stats, .df-sheet, .sr-tabs),
+.v-task :is(.v-live, .v-flow, .v-more) {
+  box-shadow: none;
+  border: 0;
+  border-radius: 0;
+  background: var(--df-paper);
+}
+:is(.df-shell, .ac-admin) main .panel.padded,
+.df-center .df-stats,
+.v-task .v-live {
+  border-top: var(--ui-rule);
+  padding: var(--ui-space) 0;
+}
+:is(.ac-body, .df-shell main, .dialog) :is(.tag, .df-state) {
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  padding-inline: 0;
+  font-weight: 500;
+}
+:is(.df-shell main, .ac-body) .tag:not(.amber, .red, .green) {
+  color: var(--df-muted);
+}
+.df-shell main :is(.kn-hit, .finding, .rv-item, .ac-person, .sr-event) {
+  background: var(--df-paper);
+  border: 0;
+  border-top: var(--ui-rule);
+  border-radius: 0;
+  box-shadow: none;
+  padding: 14px 0;
+}
+.df-shell main :is(.kn-hit, .finding, .rv-item, .ac-person, .sr-event) p,
+.issue-register > article > :is(p, details, div) {
+  font-size: var(--ui-note);
+  line-height: 1.7;
+  color: var(--df-muted);
+}
+.df-shell main :is(.kn-hit, .finding, .rv-item) summary {
+  line-height: 1.6;
+}
+.df-heading {
+  margin: 14px 0 12px;
+}
+.df-center .df-stats {
+  margin-bottom: 0;
+  color: var(--df-muted);
+}
+.df-center :is(.df-tabs, .df-tools, .df-pager) {
+  padding-inline: 0;
+}
+.df-center .df-tools {
+  padding-block: 12px;
+}
+.df-center .df-tools label,
+.df-center .df-tools input {
+  margin-block: 0;
+}
+.df-center .df-tabs,
+.issue-register > section > .wrap,
+.df-shell main .sr-tabs {
+  gap: 6px 22px;
+  border-bottom: var(--ui-rule);
+}
+.df-center .df-tabs button,
+.issue-register > section button[aria-pressed],
+.df-shell main .sr-tabs button {
+  border: 0;
+  background: transparent;
+  border-radius: 0;
+  padding: 9px 0;
+  font-size: 14px;
+  color: var(--df-muted);
+}
+.df-center .df-tabs button[aria-pressed="true"],
+.issue-register > section button[aria-pressed="true"],
+.df-shell main .sr-tabs button[aria-pressed="true"] {
+  color: var(--df-ink);
+  font-weight: 650;
+  box-shadow: inset 0 -2px var(--df-accent);
+}
+.df-tabs button span {
+  background: transparent;
+  padding: 0;
+  font-variant-numeric: tabular-nums;
+}
+.df-center .df-scroll tr > :first-child {
+  padding-left: 12px;
+}
+.df-center .df-scroll td {
+  padding-block: min(var(--df-pad), 14px);
+  color: var(--df-muted);
+  font-size: var(--ui-note);
+}
+.df-center .df-scroll td:nth-child(5),
+.df-center .df-scroll td:first-child a {
+  color: var(--df-ink);
+  font-size: var(--ui-subject);
+  font-weight: 600;
+}
+.df-center .df-scroll td:first-child a:hover {
+  color: var(--df-accent);
+}
+.df-center .df-scroll th {
+  font-weight: 500;
+  font-size: var(--ui-note);
+}
+@media (min-width: 701px) {
+  .df-center .df-scroll :is(td, th):nth-child(n + 5):not(:last-child) {
+    text-align: right;
+  }
+}
+.df-shell main .issue-register {
+  max-width: 1100px;
+  margin-inline: auto;
+  gap: 0;
+}
+.issue-register .df-find {
+  margin: 0;
+}
+.issue-register .title {
+  padding: 14px 0;
+}
+.issue-register > article.panel.stack {
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.issue-register > article > .wrap b {
+  font-size: var(--ui-subject);
+  color: var(--df-ink);
+}
+.issue-register > article > p {
+  margin: 0;
+}
+.issue-register > article summary {
+  font-size: var(--ui-caption);
+  color: var(--df-accent);
+}
+.issue-kind:is([data-kind="虚假"], [data-kind="不实"]) {
+  color: var(--df-warning);
+  font-weight: 600;
+}
+.df-intake
+  .df-intake-grid
+  :is(.df-prep, .df-confirm, .df-check-options, .rv-estimate, .judgment) {
+  background: var(--df-paper);
+  border-radius: 0;
+  box-shadow: none;
+}
+.df-intake .df-intake-grid .drop {
+  background: var(--df-bg);
+  color: var(--df-ink);
+  border: 1px dashed var(--df-muted);
+  border-radius: 6px;
+}
+.df-intake .df-intake-grid .drop:is(:hover, :focus-within) {
+  border-color: var(--df-accent);
+}
+.df-intake .df-intake-grid h3,
+.v-live .v-flow h2 {
+  font-size: 16px;
+  color: var(--df-ink);
+}
+.df-intake .df-intake-grid :is(.df-empty-info, .df-selection),
+.v-live .v-stage-result {
+  color: var(--df-muted);
+  font-size: var(--ui-note);
+}
+.v-live .v-stage {
+  padding-block: var(--ui-space);
+}
+.v-live .v-stage span:not([data-state]) {
+  color: var(--df-muted);
+}
+.v-task .v-more,
+.v-task .df-delivery {
+  border-top: var(--ui-rule);
+  padding-block: var(--ui-space);
+}
+.v-task .v-more summary,
+.df-delivery summary {
+  color: var(--df-accent);
+  font-size: var(--ui-note);
+}
+
+/* 卷首常显，页数统一在审查概述中说明。 */
+.reading .v-overview-info {
+  grid-template-columns: minmax(0, 2fr) minmax(230px, 1fr);
+  gap: 0 32px;
+  border-bottom: var(--ui-rule);
+}
+.reading .v-overview-info > section {
+  padding: 14px 0;
+}
+.reading .v-overview-info h2 {
+  font-size: var(--ui-subject);
+}
+.reading .v-overview-info dl {
+  margin-top: 8px;
+  gap: 6px 18px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.reading .v-overview-info dd,
+.reading .v-overview-standards strong {
+  font-weight: 500;
+  font-size: 14px;
+}
+.reading .v-overview-info select {
+  max-width: 100%;
+}
+.reading .v-overview-standards {
+  gap: 4px 16px;
+  margin-top: 8px;
+}
+@media (max-width: 900px) {
+  .reading .v-overview-info {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .reading .v-overview-info > section + section {
+    padding-top: 0;
+  }
+}
+@media (max-width: 700px) {
+  .reading .v-overview-info dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .reading .v-summary-band .v-result-lead {
+    order: 3;
+    width: 100%;
+  }
+  .df-center .df-tools > label {
+    flex-basis: 100%;
+    min-width: 0;
+    max-width: none;
+  }
+  .df-center .df-tools select {
+    min-width: 0;
+    flex: 1 1 88px;
+    padding-inline: 4px;
+  }
+  .df-center .df-tools button {
+    padding-inline: 8px;
+  }
+  .df-center .df-scroll :is(table, tbody) {
+    display: block;
+  }
+  .df-center .df-scroll thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .df-center .df-scroll tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 14px;
+    border-top: var(--ui-rule);
+    position: relative;
+    padding-block: 14px;
+  }
+  .df-center .df-scroll tr > td:nth-child(n) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    padding: 0;
+    border: 0;
+    text-align: left;
+  }
+  .df-center .df-scroll tr > td:first-child {
+    grid-column: 1/-1;
+    padding-right: 38px;
+  }
+  .df-center .df-scroll tr > td:last-child {
+    position: absolute;
+    right: 0;
+    top: 6px;
+  }
+  .df-center .df-scroll td:last-child a {
+    display: grid;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+  }
+  .df-center td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--df-muted);
+    font-size: 12px;
+    font-weight: 400;
+  }
+  .issue-register > article > .wrap b {
+    flex-basis: 100%;
+  }
+}
+
+/* 任务、问题、报告共用一套阅读层级 */
+.df-center .task-actions {
+  white-space: nowrap;
+}
+.df-center .task-actions button,
+.issue-report button,
+.return-data,
+.compare-sources {
+  color: var(--df-accent);
+  font-size: 13px;
+  border: 0;
+  background: none;
+  padding: 4px 6px;
+  min-height: 30px;
+}
+.df-center .task-actions a {
+  margin-right: 8px;
+}
+.grade-summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  max-width: 245px;
+}
+.grade-summary small {
+  font-weight: 400;
+  font-size: 12px;
+}
+.grade-summary small:is([data-kind="虚假"], [data-kind="不实"]),
+.issue-register .issue-kind:is([data-kind="虚假"], [data-kind="不实"]) {
+  color: #b52c27;
+  font-weight: 600;
+}
+[data-theme="ocean"] .grade-summary small[data-kind],
+[data-theme="ocean"] .issue-register .issue-kind {
+  color: var(--df-muted);
+}
+.df-center .df-scroll td:nth-child(5),
+.df-center .df-scroll th:nth-child(5) {
+  text-align: left;
+}
+@media (min-width: 701px) {
+  .df-center:not(.costs) .df-scroll td:first-child {
+    width: 30%;
+  }
+}
+.df-center .df-scroll td:first-child a {
+  line-height: 1.5;
+}
+.download-box.dialog {
+  width: min(92vw, 440px);
+}
+.issue-register .issue-tools select {
+  width: auto;
+}
+.issue-register .issue-tools input {
+  flex: 1;
+  min-width: 155px;
+  margin: 0;
+}
+.issue-register .issue-report {
+  margin-bottom: 8px;
+}
+.register-entry {
+  display: grid;
+  grid-template-columns: 115px minmax(0, 1fr);
+  gap: 8px;
+}
+.register-entry .issue-kind {
+  padding-top: 2px;
+}
+.register-entry .finding-heading {
+  font-size: 15px;
+  color: var(--df-ink);
+  font-weight: 600;
+}
+.register-entry .finding-heading:hover {
+  color: var(--df-accent);
+}
+.register-entry p {
+  margin: 4px 0;
+  line-height: 1.7;
+  color: var(--df-muted);
+}
+.register-entry details {
+  margin-top: 4px;
+}
+.v-task .v-heading[data-reading="true"] {
+  border: 0;
+  padding-bottom: 6px;
+}
+.v-task .v-heading .df-delivery {
+  padding: 0;
+  border: 0;
+}
+.v-heading .df-bar button {
+  color: var(--df-ink);
+  border-color: var(--df-line);
+  background: var(--df-paper);
+}
+.v-heading .df-bar button:hover {
+  color: var(--df-accent);
+  border-color: currentColor;
+}
+.v-heading .df-bar [role="status"]:empty {
+  display: none;
+}
+.view-tabs {
+  display: flex;
+  gap: 26px;
+  flex-wrap: wrap;
+  border-bottom: var(--ui-rule);
+}
+.view-tabs a {
+  padding: 10px 0;
+  color: var(--df-muted);
+  font-size: 14px;
+}
+.view-tabs a[aria-current="page"],
+.view-tabs a:hover {
+  color: var(--df-ink);
+  box-shadow: inset 0 -2px var(--df-accent);
+  font-weight: 600;
+}
+.v-task .v-live {
+  max-width: 960px;
+}
+.v-live .v-live-head {
+  margin-bottom: 28px;
+}
+.v-live .v-live-head h2 {
+  font-size: 16px;
+  color: var(--df-ink);
+}
+.progress-list {
+  margin: 20px 0;
+}
+.progress-list h2 {
+  margin-bottom: 14px;
+}
+.progress-list > div {
+  border-top: var(--ui-rule);
+  padding: 16px 0;
+  color: var(--df-muted);
+}
+.progress-line {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 2fr 1fr 1fr;
+}
+.progress-line strong {
+  font-weight: 500;
+}
+.progress-list [data-active="true"] .progress-line :is(strong, span) {
+  font-weight: 650;
+  color: var(--df-accent);
+}
+.progress-list summary {
+  cursor: pointer;
+  color: var(--df-accent);
+  font-size: 13px;
+  margin-top: 8px;
+}
+.progress-list details p {
+  margin: 5px 0;
+}
+.dialog.df-intake.direct-upload {
+  width: min(680px, 96vw);
+  max-height: 91dvh;
+}
+.direct-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+}
+.direct-files {
+  padding: 20px;
+  min-height: 130px;
+  overflow: auto;
+}
+.direct-files details {
+  margin-bottom: 12px;
+}
+.direct-drop {
+  padding: 28px 14px;
+  background: var(--df-bg);
+  border: 1px dashed var(--df-line);
+  text-align: center;
+  border-radius: 6px;
+}
+.direct-drop .wrap {
+  justify-content: center;
+}
+.direct-drop p {
+  margin: 12px 0 0;
+  color: var(--df-muted);
+}
+.dialog .direct-drop label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  position: relative;
+  color: var(--df-accent);
+  font-weight: 600;
+  padding: 8px 12px;
+}
+.direct-drop label:focus-within {
+  outline: 2px solid var(--df-accent);
+}
+.direct-drop input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.direct-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-bottom: var(--ui-rule);
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+.direct-file span {
+  flex: 1;
+}
+.direct-file button {
+  padding: 6px;
+  border: 0;
+  background: none;
+}
+.direct-body footer {
+  border-top: var(--ui-rule);
+  padding: 16px 20px;
+  flex: none;
+}
+.direct-body footer .wrap {
+  gap: 16px;
+}
+.direct-body footer .row {
+  margin-top: 16px;
+}
+.direct-body footer [role="alert"] {
+  color: var(--df-warning);
+}
+.dialog.original-dialog.paired {
+  width: 96vw;
+  max-width: 1800px;
+}
+.source-pair {
+  min-width: 0;
+}
+.paired .source-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.source-pair .paper-scroll {
+  max-height: 52vh;
+}
+.original-dialog .compare-sources {
+  align-self: start;
+  position: absolute;
+  top: 16px;
+  right: 70px;
+}
+.management-shell .ac-context {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0 0 20px;
+  padding: 0 0 14px;
+  background: none;
+  border: 0;
+  border-bottom: var(--ui-rule);
+  border-radius: 0;
+}
+.management-shell .ac-context select {
+  max-width: 100%;
+  width: auto;
+}
+.management-shell .ac-body {
+  min-width: 0;
+}
+.management-shell .ac-body h1 {
+  margin: 0;
+}
+.management-shell .ac-body .ac-person {
+  border: 0;
+  border-top: var(--ui-rule);
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  padding: 12px 0;
+}
+.management-shell .ac-body .ac-person .ac-row button {
+  font-size: 13px;
+}
+.ac-admin .ac-bar {
+  background: var(--df-paper);
+  padding: 14px 3vw;
+}
+.ac-admin .ac-brand {
+  color: var(--df-ink);
+}
+.ac-admin .management-shell > nav > button {
+  border-radius: 6px;
+  color: var(--df-muted);
+}
+.ac-admin .management-shell > nav > button[aria-current] {
+  background: var(--df-tint);
+  color: var(--df-accent);
+  font-weight: 600;
+}
+@media (min-width: 901px) {
+  .ac-admin .management-shell {
+    max-width: none;
+    grid-template-columns: 200px minmax(0, 1fr);
+    gap: 0;
+    padding: 0;
+  }
+  .management-shell > nav {
+    padding: 20px 14px;
+    background: var(--df-bg);
+    border-right: var(--ui-rule);
+    min-height: calc(100vh - 85px);
+  }
+  .management-shell .ac-body {
+    padding: 24px clamp(22px, 3vw, 64px);
+    max-width: 1480px;
+    width: 100%;
+    margin: 0 auto;
+  }
+}
+@media (max-width: 900px) {
+  .ac-admin .management-shell {
+    display: block;
+    padding: 14px;
+  }
+  .management-shell > nav {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+  .ac-admin .management-shell > nav > button {
+    padding: 7px;
+    font-size: 13px;
+  }
+  .dialog.original-dialog {
+    width: 100vw;
+    max-width: 100vw;
+    max-height: 100dvh;
+    height: 100dvh;
+    border-radius: 0;
+    padding: 14px;
+  }
+  .source-pair .paper-scroll {
+    max-height: 65dvh;
+  }
+  .original-dialog .compare-sources {
+    display: none;
+  }
+  .paired .source-pair {
+    display: block;
+  }
+  .paired .source-pair .source-view + .source-view {
+    display: none;
+  }
+}
+@media (max-width: 700px) {
+  .register-entry {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .df-center .df-scroll tr > td:first-child {
+    width: 100%;
+    padding-right: 85px;
+  }
+  .df-center .df-scroll tr > td.task-actions {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .df-center .task-actions a {
+    margin: 0;
+  }
+  .view-tabs {
+    gap: 16px;
+  }
+  .v-task .v-heading .df-bar {
+    gap: 6px;
+  }
+  .direct-body footer .wrap {
+    gap: 10px;
+  }
+  .direct-body footer .row small {
+    flex: 1;
+  }
+  .progress-line {
+    grid-template-columns: 1.5fr 1fr 1fr;
+    gap: 5px;
+  }
+}
+
+.overlay.source-shade {
+  z-index: 160;
+}
+.dialog.original-dialog {
+  z-index: 161;
+}
+.dialog.download-box {
+  z-index: 161;
+}
+body:has(.download-box) .overlay {
+  z-index: 160;
+}
+.dialog .direct-body footer label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+}
+.dialog .direct-body footer input[type="radio"] {
+  margin: 0;
+  width: auto;
+  accent-color: var(--df-accent);
+}
+.dialog .direct-body footer strong {
+  color: var(--df-ink);
+}
+.issue-register .register-entry small {
+  display: block;
+  margin-top: 4px;
+}
+.issue-register section .issue-tools {
+  border-bottom: 0;
+}
+.df-center .df-scroll tr th:nth-child(5):not(:last-child) {
+  text-align: left;
+}
+.v-task:has(.v-live) {
+  max-width: 960px;
+}
+.v-task .v-live {
+  margin-top: 12px;
+}
+
+.live-summary { padding:20px 0 24px; }
+.live-summary [role=status],.stage-activity,.desk-title { display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 14px; }
+.live-summary [role=status] h2{margin:0;font-size:19px;}
+.stage-track {display:flex;gap:5px;margin:16px 0 9px;}
+.stage-track i{flex:1;height:4px;background:var(--df-line);border-radius:3px;overflow:hidden;}
+.stage-track i:is([data-state=已完成],[data-state=部分完成]){background:var(--df-accent)}
+.stage-track i[data-state=执行中] {background:var(--df-tint)}
+.stage-track i[data-state=执行中]::after {content:"";display:block;width:42%;height:100%;background:var(--df-accent);animation:sweep 2.3s ease-in-out infinite alternate}
+@keyframes sweep {to {transform:translateX(139%)}}
+@media(prefers-reduced-motion:reduce){.stage-track i[data-state=执行中]::after{animation:none}}
+.live-summary span,.live-summary small,.stage-activity {color:var(--df-muted);font-size:13px}
+.stage-activity {padding:0 0 15px;}
+.reading-section .review-sheet-table .adaptive-core :is(th,td){vertical-align:middle}
+.review-sheet.review-desk {max-width:1500px;padding:14px 0 38px;}
+.review-desk .v-filters {gap:10px 22px;margin:0;padding:0 0 12px;flex-wrap:wrap;}
+.review-desk .v-filters a small {font-weight:400;color:var(--df-muted)}
+.review-desk .reading-section {margin-top:0;}
+.evidence-desk.split {display:grid;grid-template-columns:minmax(0,1fr) minmax(405px,46%);align-items:start;gap:24px;}
+.evidence-desk aside {position:sticky;top:12px;background:var(--df-paper);padding:14px;border:1px solid var(--df-line);border-radius:8px;font-size:13px;max-height:calc(100dvh - 28px);overflow:auto;min-width:0;}
+.evidence-desk aside .paper-scroll {max-height:clamp(240px,calc(100dvh - 305px),720px)}
+.desk-links {display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin:6px 0;}
+.desk-links button,.desk-toggle,.desk-title button.soft {font-size:12px;min-height:28px;padding:4px 7px;border:none;background:none;color:var(--df-accent);}
+.desk-toggle {display:block;margin:6px 0 6px auto;}
+.desk-links button[aria-pressed=true],.desk-links button:hover {background:var(--df-tint);font-weight:600}
+.desk-title {margin-bottom:9px;font-size:14px}
+.evidence-desk.split .desk-item,.citation-list>div {padding:0 12px;cursor:pointer;border-left:3px solid transparent;}
+.evidence-desk.split [data-current=true] {background:var(--df-tint);border-left-color:var(--df-accent);}
+.evidence-desk .desk-item .review-sheet-finding {background:transparent;padding:14px 0;}
+.evidence-desk .desk-item .review-sheet-grade {float:none;margin:0;width:auto}
+.evidence-desk .desk-item h4 {margin:0 0 6px}
+.evidence-desk .source-view {gap:8px}
+.evidence-desk aside .source-view select {font-size:12px;}
+.citation-list>div {border-bottom:1px solid var(--df-line);padding:11px 12px;}
+.citation-list button.citation-pick {display:grid;grid-template-columns:1.65fr 1fr;gap:10px;align-items:center;text-align:left;background:none;color:var(--df-ink);padding:0;border:none;width:100%;font-weight:400;font-size:14px;}
+.citation-pick small {display:block;font-size:12px;color:var(--df-muted);margin-top:3px;}
+.citation-list .review-sheet-secondary {margin:2px 0 0;}
+
+.evidence-desk .desk-item article h4 {float:none;max-width:none;margin:0 0 4px;}
+.evidence-desk .desk-item article h4 span {display:inline;}
+.v-task .review-desk nav.v-filters {display:flex;gap:8px 24px;align-items:center;}
+.v-task .review-desk nav.v-filters a.button {display:inline-flex;gap:5px;align-items:center;padding:6px 0;}
+.review-desk .desk-count {font-size:12px;color:var(--df-muted);font-weight:400;}
+.evidence-desk .desk-item article:focus {outline-offset:2px}
+
+.standard-group {border-bottom:1px solid var(--df-line);}
+.standard-group .standard-toggle {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 16px;align-items:center;width:100%;padding:14px 4px;gap:10px;text-align:left;background:none;border:0;color:var(--df-ink);font-weight:400;}
+.standard-group .standard-toggle span:last-child {color:var(--df-accent);font-size:18px}
+.standard-group small {display:block;font-size:12px;color:var(--df-muted);margin-top:4px;}
+.standard-group>div {border-left:3px solid transparent;border-top:1px solid var(--df-line);padding:12px 14px;}
+.standard-group .date-source {display:flex;align-items:baseline;flex-wrap:wrap;gap:6px;font-size:12px;color:var(--df-muted);}
+
+.standard-group :is(.standard-toggle,.citation-pick,.citation-pick span,.citation-pick small) {min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;line-height:1.55;height:auto;}
+.standard-group .citation-pick {grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);}
+.standard-group .date-source .review-sheet-secondary {min-width:0;flex:1;}
+
+.v-task .version-alert {font-weight:600;color:var(--df-ink);line-height:1.65;margin:6px 0;}
+
+.reading .v-overview-standards .standard-exception { flex-basis: 100%; }
+.reading .standard-exception a { color: inherit; }
+.reading .standard-exception span { color: #96501b; font-weight: 500; }
+.reading .standard-exception a:hover { text-decoration: underline; }

@@ -54,18 +54,18 @@ import { useEffect } from "react";
 import { ChevronRight } from "lucide-react";
 const areas = ["审查流程", "本地工具", "模型与用量", "执行调试", "方案版本"];
 const description = {
-  通用: ["① 通用审查", "全卷授权原图，按文书和页次标记。"],
-  规范: ["② 规范号审查", "本地识别引用，按试验日期查询版本链。"],
+  通用: ["通用审查", "全卷授权原图，按文书和页次标记。"],
+  规范: ["标准规范审查", "本地识别引用，按试验日期查询版本链。"],
   框架: ["前置资料提取", "全卷原图，用于文书分发和规范检索。"],
   技术: [
-    "③ 独立技术审查",
+    "试验过程审查",
     "本组记录及续页、试验参数、方法规范。",
   ],
   核心: [
-    "④ 报告核心数据审查",
+    "核心数据审查",
     "报告原图、核心数据、记录原值及状态、复算结果和判定资料。",
   ],
-  结论: ["⑤ 报告结论审查", "本报告总结论与前四板块问题描述。"],
+  结论: ["结论审查", "本报告总结论与前四板块问题描述。"],
   分级: ["独立问题分级", "只发送正式问题编号及问题结论。"],
 };
 const roles = Object.keys(description).filter((r) => r !== "规范");
@@ -282,7 +282,7 @@ function Editor({ initial, settings: personal, platform, prefs }) {
           </small>
         </div>
         <div className="row">
-          {personal && prefs.platform && <a href={platform ? "#settings" : "#settings/platform"}>{platform ? "机构模型设置" : "平台默认模型设置"}</a>}
+          {personal && prefs.platform && <a href={platform ? "/#settings" : "/#settings/platform"}>{platform ? "机构模型设置" : "平台默认模型设置"}</a>}
           {settings && !platform && prefs.config?.source === "organization" && (
             <button disabled={busy} onClick={() => { if (confirm("恢复平台默认模型？此后新卷继承平台配置。")) void inherit(); }}>恢复平台默认</button>
           )}
@@ -345,8 +345,8 @@ function Editor({ initial, settings: personal, platform, prefs }) {
           {tab === 0 && (
             <div className="sr-grid">
               <div className="sr-flow panel padded stack">
-                <h3>V5.1 · 五板块</h3>
-                <small>①与五类提取并行。②本地核查，各组取得方法资料后并行执行③，④使用核算结果。</small>
+                <h3>审查环节</h3>
+                <small>选择环节，查看使用的材料和审查配置。</small>
                 {Object.keys(description).map(node)}
               </div>
               <section className="panel padded stack" key={role}>
@@ -502,7 +502,7 @@ function Editor({ initial, settings: personal, platform, prefs }) {
                 <>
                   {["V4.0","V5.0","V5.1"].includes(history?.engine) ? (
                     <>
-                      <Box title="五板块执行状态" value={history.sections} />
+                      <Box title="各环节执行状态" value={history.sections} />
                       {["V4-D1.6","V5.0","V5.1"].includes(history.合同版本) && <Box title="记录图识读与模型核算" value={history.modelResults} />}
                       <Box title="逐项核心数据" value={history.coreRows} />
                       <Box
@@ -678,7 +678,7 @@ function Tools({ view }) {
     <section className="panel padded stack">
       <h3>技能与工具分工</h3>
       <p>
-        ①和前置提取读取全卷可用原图。②本地核对规范版本和试验日期。③仅阅读本组记录和方法资料，④按报告核对指标、实测和错录。⑤和分级仅接收各自的文本资料。
+        通用审查与资料提取读取全卷原图。标准规范审查在本地核对版本和日期。试验过程审查独立复算，核心数据审查核对报告与记录。结论审查和问题分级分别使用相应的文本资料。
       </p>
 
       <details>

@@ -239,7 +239,7 @@ export function Original({ job, position, locate }) {
               </>
             )}
           </div>
-          {preview && row?.split(".").length >= 3 && !box && <small>已定位到页，未取得可靠标注坐标。</small>}
+          {preview && !box && <small>已定位到页，具体位置待核。</small>}
           {preview && (showImage || !hasTable) && (
             <Facsimile
               key={path + ":" + p.page}
@@ -292,19 +292,20 @@ export function Original({ job, position, locate }) {
     </div>
   );
 }
-export function SourceLink({ job, position, label = "" }) {
+export function SourceLink({ job, position, label = "", sources = [] as { ref: string; label: string }[] }) {
   const [pos, locate] = useState(position);
+  const [other, compare] = useState("");
   return (
     <Modal.Root>
       <Modal.Trigger asChild>
-        <button className="soft rv-hide" onClick={() => locate(position)}>
+        <button className="soft rv-hide" onClick={() => {locate(position);compare("")}}>
           {label || "查看原件"}
         </button>
       </Modal.Trigger>
       <Modal.Portal>
-        <Modal.Overlay className="overlay" />
+        <Modal.Overlay className="overlay source-shade" />
         <Modal.Content
-          className="dialog original-dialog stack"
+          className={"dialog original-dialog stack"+(other?" paired":"")}
           aria-describedby={undefined}
         >
           <div className="row">
@@ -313,7 +314,12 @@ export function SourceLink({ job, position, label = "" }) {
               <X />
             </Modal.Close>
           </div>
-          <Original job={job} position={pos} locate={locate} />
+          {sources.length > 1 && <div className="v-filters source-tabs" aria-label="切换原件来源">
+            {sources.map(s => <button key={s.ref} aria-pressed={pos===s.ref} onClick={() => {if(other===s.ref)compare(pos);locate(s.ref)}}>{s.label}</button>)}
+          </div>}
+          {sources.length>1&&<button className="compare-sources" onClick={()=>compare(other?"":sources.find(s=>s.ref!==pos)?.ref||"")}>{other?"单页查看":"并排对照"}</button>}
+          <div className="source-pair"><Original job={job} position={pos} locate={locate} />
+          {other&&<Original job={job} position={other} locate={compare}/>}</div>
         </Modal.Content>
       </Modal.Portal>
     </Modal.Root>

@@ -1,20 +1,19 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Account } from "./Account";
+
 import { api, cache, date } from "./api";
 
 const path = "platform/accounts";
 const roles = { admin: "机构管理员", reviewer: "审核员", member: "成员", platform: "平台管理员" };
 
-export function PlatformAccounts({ prefs }) {
-  const [selected, select] = useState("");
+export function PlatformAccounts({ selected, select }) {
   const [query, search] = useState("");
   const [offset, paginate] = useState(0);
   const [busy, setBusy] = useState(false);
   const [resetCode, setResetCode] = useState("");
   const overview = useQuery({ queryKey: [path], queryFn: () => api(path) });
   const orgs = overview.data?.organizations ?? [];
-  const org = orgs.find((row) => row.id === selected) ?? orgs[0];
+  const org = orgs.find((row) => row.id === selected);
   const resource = org ? `${path}/organizations/${encodeURIComponent(org.id)}` : "";
   const users = useQuery({
     queryKey: [path, org?.id, query, offset],
@@ -33,7 +32,7 @@ export function PlatformAccounts({ prefs }) {
         search("");
         paginate(0);
       }
-      await cache.invalidateQueries({ queryKey: [path] });
+      await Promise.all([cache.invalidateQueries({queryKey:[path]}),cache.invalidateQueries({queryKey:["admin"]})]);
       return true;
     } catch {
       return false;
@@ -43,12 +42,7 @@ export function PlatformAccounts({ prefs }) {
   }
 
   return (
-    <div className="ac-admin">
-      <header className="ac-bar">
-        <b>Defly · 平台账户管理</b>
-        <div className="ac-row"><a href="/admin">管理工作台</a><a href="/">返回工作台</a><Account prefs={prefs} /></div>
-      </header>
-      <main className="ac-body stack">
+    <div className="stack">
         <h1>全平台机构与用户</h1>
         <p>先建机构，再为需要登录工作台的机构创建首位机构管理员。机构管理员可在自己的管理工作台邀请或创建审核员。</p>
         {overview.isPending && <p>正在读取平台账户…</p>}
@@ -73,12 +67,14 @@ export function PlatformAccounts({ prefs }) {
             </form>
           </section>
         )}
+        {!org&&orgs.length>0&&<label>选择机构<select value="" onChange={e=>select(e.target.value)}><option value="">请选择机构</option>{orgs.map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>}
         {org && (
           <>
             <section className="panel padded stack">
               <label>当前机构 <select value={org.id} onChange={(event) => {
                 select(event.target.value); search(""); paginate(0); setResetCode("");
               }}>
+                {!org&&<option value="">请选择机构</option>}
                 {orgs.map((row) => <option key={row.id} value={row.id}>{row.name} · {row.users} 人{row.enabled ? "" : " · 已停用"}</option>)}
               </select></label>
               <div className="ac-row"><strong>{org.enabled ? "机构已启用" : "机构已停用"}</strong><span>注册策略 {org.policy}</span></div>
@@ -142,7 +138,7 @@ export function PlatformAccounts({ prefs }) {
             </section>
           </>
         )}
-      </main>
+
     </div>
   );
 }

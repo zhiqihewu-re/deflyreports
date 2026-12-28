@@ -1,3 +1,5 @@
+import * as Modal from "@radix-ui/react-dialog";
+import { gradeLabel } from "./reviewLabels";
 import {copyText} from "./browserSupport"
 import { useState, useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -12,7 +14,7 @@ import {
   UploadCloud,
 } from "lucide-react";
 import { api, date, elapsed, money, active, useApp } from "./api";
-import { ownerKey } from "./Delivery";
+import { Publication, ownerKey } from "./Delivery";
 import { listDrafts, DRAFT_EVENT } from "./IntakeDraft";
 export function Brand() {
   return (
@@ -150,12 +152,13 @@ export function Appearance({ prefs }) {
 const tabs = {
   list: ["全部", "total"],
   running: ["进行中", "running"],
-  pending: ["需处理", "pending"],
+  pending: ["需关注", "pending"],
   done: ["已完成", "done"],
-  issues: ["有问题", "issues"],
+
 };
 const defaults = {
   tab: "list",
+  finding: "",
   q: "",
   days: "",
   category: "全部",
@@ -164,12 +167,15 @@ const defaults = {
   offset: 0,
   more: false,
 };
-export function Center({ prefs, page, start }) {
+export function Center({ prefs, page, start, professional=false, management=false }) {
+  const [downloadJob,download] = useState("");
+  const canStart=!management && !prefs.platform && !prefs.external;
   const cost = page === "cost",
-    key = ownerKey(prefs) + (cost ? ":usage" : ":center");
+    key = ownerKey(prefs) + (management?":admin":"") + (cost ? ":usage" : ":center");
   const [v, set] = useState(() => ({
     ...defaults,
     ...stored(key, {}),
+    ...(stored(key, {}).tab==="issues" ? {tab:"list",finding:"有正式意见"} : {}),
     ...(page in tabs && page !== "list" ? { tab: page, offset: 0 } : {}),
   }));
   const [count, drafts] = useState(() => listDrafts(prefs).length);
@@ -195,6 +201,7 @@ export function Center({ prefs, page, start }) {
   const params = new URLSearchParams({
     q,
     page: v.tab,
+    finding:v.finding,
     category: v.category,
     state: v.state,
     mode: v.mode,
@@ -224,32 +231,34 @@ export function Center({ prefs, page, start }) {
     <select
       aria-label={label}
       value={v[k]}
-      onChange={(e) => patch({ [k]: e.target.value })}
+      onChange={(e) => patch({ [k]: e.target.value, ...(k==="state"?{tab:"list"}:{}) })}
     >
       <option value={k === "category" ? "全部" : ""}>{label}</option>
       {items.map((n) => (
-        <option key={n}>{n}</option>
+        <option key={n} value={n}>{k === "category" ? gradeLabel(n) : n}</option>
       ))}
     </select>
   );
   return (
-    <div className="df-center">
+    <div className={"df-center"+(cost?" costs":"")}>
       <div className="df-heading">
-        <h1>{cost ? "用量与费用" : "任务中心"}</h1>
-        {!!count && <button onClick={() => start([])}>草稿 {count}</button>}
+        <h1>{cost ? "用量与费用" : management?"任务管理":professional?"专业工作台":"任务中心"}</h1>
+        {canStart && !!count && <button onClick={() => start([])}>已保存设置 {count}</button>}
       </div>
       {cost && (
         <div className="df-stats">
-          检索范围内共 {stats.total ?? "—"} 个任务　
-          {(stats.tokens || 0).toLocaleString()} Token　费用估算 {money(stats.cost)}　
+          按时间、搜索与范围统计，共 {stats.total ?? "—"} 个任务　
+          {(stats.tokens || 0).toLocaleString()} Token　费用 {money(stats.cost)}　
           <small>以服务商账单为准</small>
         </div>
       )}
+      {management && <p className="df-stats">当前时间与搜索范围内　进行中 {stats.running ?? "—"}　部分完成 {stats.partial ?? "—"}　失败 {stats.failed ?? "—"}　有正式意见 {stats.issues ?? "—"}</p>}
       <div className="df-sheet">
         <div className="df-tabs">
           {Object.entries(tabs).map(([k, [n, field]]) => (
             <button
               key={k}
+              title={k==="pending"?"部分完成或失败":k==="done"?"仅完整完成的任务":undefined}
               aria-pressed={v.tab === k}
               onClick={() => patch({ tab: k, state: "" })}
             >
@@ -281,6 +290,7 @@ export function Center({ prefs, page, start }) {
               </option>
             ))}
           </select>
+          {filter("全部结果","finding",["有正式意见","无正式意见"])}
           {filter("全部状态", "state", [
             "排队中",
             "审查中",
@@ -294,7 +304,7 @@ export function Center({ prefs, page, start }) {
             onClick={() => set({ ...v, more: !v.more })}
           >
             <SlidersHorizontal />
-            筛选{v.mode || v.category !== "全部" ? " · 已选" : ""}
+            筛选{v.mode && " · "+v.mode}{v.category !== "全部" && " · "+gradeLabel(v.category)}
           </button>
           <button onClick={() => set(defaults)}>重置</button>
         </div>
@@ -327,17 +337,16 @@ export function Center({ prefs, page, start }) {
                     "执行状态",
                     "审查范围",
                     "正式问题",
-                    cost ? "用量 · tokens" : "耗时",
-                    "估算费用",
+                    ...(cost ? ["用量 · tokens","费用"] : []),
                     "",
                   ].map((x) => (
-                    <th key={x}>{x}</th>
+                    <th key={x} scope="col">{x}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 {data.rows.map((j) => {
-                  const link = "#task/" + j.id;
+                  const link = (management?"/":"")+"#task/" + j.id;
                   function remember() {
                     sessionStorage.setItem(
                       key + ":last",
@@ -345,7 +354,7 @@ export function Center({ prefs, page, start }) {
                     );
                     sessionStorage.setItem(
                       ownerKey(prefs) + ":return",
-                      cost ? "cost" : "list",
+                      management?"management":cost ? "cost" : "list",
                     );
                   }
                   return (
@@ -371,8 +380,8 @@ export function Center({ prefs, page, start }) {
                           <small>历史版本</small>
                         )}
                       </td>
-                      <td>{date(j.created)}</td>
-                      <td>
+                      <td data-label="创建时间">{date(j.created)}</td>
+                      <td data-label="执行状态">
                         <span
                           className={
                             "df-state " +
@@ -386,7 +395,7 @@ export function Center({ prefs, page, start }) {
                           {j.state}
                         </span>
                       </td>
-                      <td>
+                      <td data-label="审查范围">
                         {j.plan?.mode || "未记录"}
                         <small>
                           {j.summary?.pages
@@ -394,19 +403,21 @@ export function Center({ prefs, page, start }) {
                             : ""}
                         </small>
                       </td>
-                      <td>{j.summary?.count ?? "—"}</td>
-                      <td>{cost ? j.tokens : j.started ? elapsed(j) : "—"}</td>
-                      <td>{j.simulated ? "模拟 " : ""}{money(j.cost)}</td>
-                      <td>
-                        <a href={link} onClick={remember} aria-label="打开任务">
-                          <ArrowRight size={18} />
-                        </a>
+                      <td data-label="正式问题"><GradeSummary summary={j.summary}/></td>
+                      {cost&&<>
+                      <td data-label={cost ? "用量 · tokens" : "耗时"}>{cost ? j.tokens : j.started ? elapsed(j) : "—"}</td>
+                      <td data-label="估算费用">{j.simulated ? "模拟 " : ""}{money(j.cost)}</td></>}
+                      <td className="task-actions">
+                        <a href={link} onClick={remember} aria-label="打开任务">查看</a>
+                        {["已完成","部分完成"].includes(j.state)&&j.plan?.engine==="V5.1"&&!j.plan?.inactiveRevision&&!j.plan?.supersededBy&&
+                          <button aria-expanded={downloadJob===j.id} onClick={()=>download(downloadJob===j.id?"":j.id)}>下载</button>}
                       </td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
+            {downloadJob && <TaskDownload id={downloadJob} prefs={prefs} close={()=>download("")}/>}
           </div>
         ) : (
           <div
@@ -414,7 +425,7 @@ export function Center({ prefs, page, start }) {
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               e.preventDefault();
-              start(Array.from(e.dataTransfer.files));
+              if(canStart)start(Array.from(e.dataTransfer.files));
             }}
           >
             {v.q ||
@@ -433,8 +444,7 @@ export function Center({ prefs, page, start }) {
               <>
                 <UploadCloud />
                 <h2>还没有审查任务</h2>
-                <p>将报告或记录拖到这里，核对范围与费用后再提交。</p>
-                <button onClick={() => start([])}>选择文件</button>
+                {canStart&&<><p>添加报告和原始记录后开始审查。</p><button onClick={() => start([])}>选择文件</button></>}
               </>
             )}
           </div>
@@ -458,4 +468,19 @@ export function Center({ prefs, page, start }) {
       </div>
     </div>
   );
+}
+
+function GradeSummary({summary}){
+  const rows=["虚假","不实","不规范","其他","未分类"].map(k=>[k,k==="未分类"?summary?.classificationMissing:summary?.counts?.[k]]).filter(([,n])=>n>0);
+  return <div className="grade-summary"><strong>{summary?.count??"—"}</strong>
+    {rows.map(([k,n])=><small key={k} data-kind={k}>{gradeLabel(k)} {n}</small>)}</div>
+}
+function TaskDownload({id,prefs,close}){
+  const {data,error}=useQuery({queryKey:["presentation",ownerKey(prefs),id],queryFn:()=>api("jobs/"+id+"/presentation"),gcTime:0});
+  return <Modal.Root open onOpenChange={open=>{if(!open)close()}}><Modal.Portal>
+    <Modal.Overlay className="overlay"/><Modal.Content aria-describedby={undefined} className="dialog download-box">
+      <div className="row"><Modal.Title>下载报告</Modal.Title><Modal.Close>关闭</Modal.Close></div>
+      <p>{data?.name}</p>
+      {data?.publicationVersion?<Publication job={data} prefs={prefs}/>:<p>{error?.message||(data?"该版本无法下载":"正在读取报告…")}</p>}
+    </Modal.Content></Modal.Portal></Modal.Root>
 }

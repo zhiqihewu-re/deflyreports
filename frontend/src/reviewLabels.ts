@@ -34,3 +34,6 @@ export function sourceLocation(value, refs, display) {
   const extra = labels.filter(label => !description.includes(label));
   return [description, extra.join("、")].filter(Boolean).join(" · ");
 }
+
+const gradeNames: Record<string, string> = { 虚假: "虚假风险", 不实: "不实风险", 不规范: "不规范行为", 其他: "其他" };
+export const gradeLabel = (key: string) => gradeNames[key] || key;

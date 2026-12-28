@@ -26,7 +26,7 @@ from . import (
     knowledge,
     model_directory,
     recipes,
-    rectify,
+
     standards,
     studio,
 )
@@ -76,7 +76,7 @@ app.add_middleware(
     allowed_hosts=env("METRA_HOSTS", "localhost,127.0.0.1,testserver").split(","),
 )
 app.include_router(accounts.router)
-app.include_router(rectify.router)
+
 app.include_router(issues.router)
 app.include_router(knowledge.router)
 app.include_router(registry.router)
@@ -227,6 +227,7 @@ def board(
     mode: str = "",
     q: str = "",
     state: str = "",
+    finding: Literal["", "有正式意见", "无正式意见"] = "",
     category: Literal["全部", "虚假", "不实", "不规范", "其他", "未分类"] = "全部",
     offset: int = 0,
     s=DB,
@@ -263,7 +264,7 @@ def board(
         )
     running = Job.state.in_(["排队中", "审查中"])
     pending = Job.state.in_(["部分完成","失败"])
-    done = Job.state.in_(["已完成", "部分完成"])
+    done = Job.state == "已完成"
     total = func.coalesce(Job.summary["count"].as_integer(), 0)
     amounts = {
         k: func.coalesce(
@@ -304,6 +305,8 @@ def board(
         "total": func.count(),
         "running": count_if(running),
         "pending": count_if(pending),
+        "partial": count_if(Job.state == "部分完成"),
+        "failed": count_if(Job.state == "失败"),
         "done": count_if(done),
         "issues": count_if(total > 0),
         "tokens": func.sum(Job.tokens).filter(~Job.simulated),
@@ -325,6 +328,10 @@ def board(
         "issues": (total if category == "全部" else amounts[category]) > 0,
     }
     scoped = select(Job).where(visible)
+    if finding == "有正式意见":
+        scoped = scoped.where(total > 0)
+    elif finding == "无正式意见":
+        scoped = scoped.where(Job.state.in_(["已完成", "部分完成"]), total == 0)
     if page in filters:
         scoped = scoped.where(filters[page])
     if category!="全部" and page!="issues":
@@ -550,27 +557,7 @@ def prepare(options, who):
         cfg = studio.compile_plan(source, opt)
         cfg.runtime["modelVersion"] = version
         cfg.runtime["modelSource"] = model_source
-        from .v4_meter import measuring
         require_mock_plan(cfg)
-        from statistics import median
-        from math import ceil
-        # Only successful receipts from the same owner, contract, endpoint, model and mode.
-        recent=select(Job.id).where(
-            Job.tenant==who["tenant"],Job.owner_user_id==who["id"],
-            Job.plan["engine"].as_string()=="V5.1",Job.state=="已完成",
-            Job.plan["model"].as_string()==cfg.model,
-            Job.plan["estimate"]["url"].as_string()==cfg.url,
-            Job.plan["estimate"]["measurementOnly"].as_boolean()==measuring(cfg)
-        ).order_by(Job.ended.desc()).limit(12)
-        stage_models = {stage["role"]: stage["model"] for stage in cfg.runtime["stages"]}
-        samples={}
-        for usage in s.scalars(select(Event.more["usage"]).where(Event.job.in_(recent))):
-            if (isinstance(usage,dict) and usage.get("reusable") and usage.get("seconds",0)>0
-                    and usage.get("model") == stage_models.get(usage.get("role"))):
-                samples.setdefault(usage["role"],[]).append(usage["seconds"])
-        cfg.runtime["durations"]={role:ceil(median(xs)) for role,xs in samples.items()}
-        if opt.autoSize:
-            cfg.runtime["capacityPolicy"] = capacity.current(s, who).model_dump()
         opt.generalOnly = cfg.runtime["generalOnly"]
     return opt, cfg
 
@@ -589,7 +576,7 @@ def review_job(key, name, who, opt, cfg, item, estimate, *, integration=None):
         modelSource=cfg.runtime.get("modelSource", "organization"), estimate=estimate,
         mode="仅通用" if opt.generalOnly else "五板块选页审查" if opt.scope else "五板块审查",
         images=True, budget={"hashes": item["hashes"]},
-        intakeTiming=intake.timings(item, estimate["estimateId"]),
+        intakeTiming={"submit": item.get("timing", {})},
     )
     if integration:
         plan["integration"] = integration
@@ -604,33 +591,76 @@ def review_job(key, name, who, opt, cfg, item, estimate, *, integration=None):
     )
 
 
-@app.post("/api/review/estimate")
-def estimate(files: list[UploadFile], options: str = Form(...), who=WHO, fileList: bool = False):
-    opt, c = prepare(options, who)
+
+# Compatibility adapter for the isolated R26 bridge only.
+def estimate(files, options, who, fileList=False):
+    """Isolated R26 adapter: keep the receipt identifier, never forecast price/time."""
+    opt, cfg = prepare(options, who)
     with intake.uploaded(files, opt) as item:
-        data = intake.preview(c, opt, item, who)
-        intake.timings(item, data["estimateId"], save=True)
-        if fileList:
-            # Web-only receipt. The R7 estimate already binds ordered names, hashes and page manifest.
-            rows = [dict(name=name, pages=0, selected=0, roles=[]) for name in item["names"]]
-            selected = set(data["pages"])
-            for page in item["pages"]:
-                i = page["file"]
-                row = rows[i]
-                row["pages"] += 1
-                if f"{i+1}.{page['page']}" in selected:
-                    row["selected"] += 1
-                    if page["role"] not in row["roles"]:
-                        row["roles"].append(page["role"])
-            try:
-                hint=business.suggestion(c,who,data)
-            except Exception:
-                hint=None
-            return dict(data, submissionFiles=rows,budgetSuggestion=hint)
-        return data
+        return intake.legacy_receipt(cfg, opt, item, who)
 
 
 @app.post("/api/jobs")
+def submit_files(
+    files: list[UploadFile], options: str = Form(...), name: str = Form(""),
+    folders: str = Form("[]"), nonce: str = Form(..., min_length=1, max_length=128),
+    protocol: str = Form(""), who=WHO,
+):
+    from contextlib import ExitStack
+    if protocol != "direct-v1":
+        raise HTTPException(409, "提交方式已更新，请刷新工作台后重新选择材料")
+    opt, cfg = prepare(options, who)
+    if not cfg.url or not cfg.model:
+        raise HTTPException(409, "请机构管理员先设置机构模型服务")
+    if opt.documentRoles and len(opt.documentRoles) != len(files):
+        raise HTTPException(422, "文书用途与文件数量不符")
+    groups = intake.batches(files, folders)
+    if len(groups) > 1 and opt.scope:
+        raise HTTPException(422, "选页审查请按报告分别提交")
+    key = intake.digest([who["tenant"], who["id"], nonce])[:32]
+    keys = [key if not i else intake.digest([key, i])[:32] for i in range(len(groups))]
+    with ExitStack() as stack:
+        tasks, tickets = [], []
+        for ident, indices in zip(keys, groups, strict=True):
+            roles = [opt.documentRoles[i] for i in indices] if opt.documentRoles else []
+            local = opt.model_copy(update={"documentRoles": roles})
+            config = cfg.model_copy(deep=True)
+            config.runtime["documentRoles"] = roles
+            item = stack.enter_context(intake.uploaded([files[i] for i in indices], local))
+            scope = intake.execution_scope(config, local, item)
+            title = name if len(groups) == 1 else ""
+            job = review_job(ident, title, who, local, config, item, scope)
+            tasks.append(job)
+            tickets.append(item)
+        signature = intake.digest([options, name, folders, [[t["names"], t["hashes"]] for t in tickets]])
+        for job in tasks:
+            job.plan["submission"] = dict(signature=signature, ids=keys)
+        def receipt(session):
+            previous = session.get(Job, key)
+            if not previous:
+                return None
+            if (previous.tenant != who["tenant"] or previous.owner_user_id != who["id"]
+                    or previous.plan.get("submission", {}).get("signature") != signature):
+                raise HTTPException(409, "提交编号已使用，请核对任务列表")
+            return dict(**previous.public(), ids=previous.plan["submission"]["ids"], reusedPaymentSubmission=True)
+        try:
+            with Session(db) as session, session.begin():
+                if previous := receipt(session):
+                    return previous
+                session.add_all(tasks)
+                session.flush()
+                result = dict(**tasks[0].public(), ids=keys)
+        except IntegrityError:
+            with Session(db) as session:
+                if previous := receipt(session):
+                    return previous
+            raise
+        for item in tickets:
+            item["keep"] = True
+        return result
+
+
+# Legacy isolated integration adapter, not an HTTP endpoint.
 def submit(
     files: list[UploadFile],
     options: str = Form(...),
@@ -663,7 +693,7 @@ def submit(
         if found := existing(s):
             return found
     with intake.uploaded(files, opt) as item:
-        data = intake.preview(c, opt, item, who)
+        data = intake.legacy_receipt(c, opt, item, who)
         if estimateId != data["estimateId"]:
             raise HTTPException(409, "原件、配置或解析结果有变化，请重新预估")
         if data.get("budgetPolicy") != budgetPolicy:
@@ -747,40 +777,6 @@ def detail(id: str, s=DB, who=WHO, trace: bool = False):
             for a in s.scalars(select(Event).where(Event.job == id).order_by(Event.seq))
         ],
     )
-
-
-class Decision(BaseModel):
-    state: Literal["已确认", "已驳回", "已转整改"]
-    note: str = Field("", max_length=1500)
-    assignee: str = ""
-
-
-@app.put("/api/jobs/{id}/decisions/{idx}")
-def decide(id: str, idx: int, data: Decision, s=DB, who=WHO):
-    j = get(s, who, id, True)
-    if who["role"] not in ("admin", "reviewer"):
-        raise HTTPException(403)
-    if (
-        j.plan.get("engine")!="V5.1" or j.state not in ("已完成", "部分完成")
-        or j.plan.get("supersededBy")
-        or j.plan.get("inactiveRevision")
-    ):
-        raise HTTPException(409, "仅支持处理当前已交付的有效版本")
-    cards = rectify.combined(s, j)
-    if not 0 <= idx < len(cards):
-        raise HTTPException(404)
-    if data.state == "已驳回" and not data.note.strip():
-        raise HTTPException(422, "请填写驳回原因")
-    opinion = cards[idx]["opinionId"]
-    entry = dict(**data.model_dump(), user=who["user"], at=time.time())
-    if data.state == "已转整改":
-        entry["responsible"] = rectify.assign(s, who, j, data.assignee)
-    j.decisions = {**j.decisions, opinion: entry}
-    issues.update(s, j, idx)
-    s.add(
-        Event(job=id, stage="问题处理", message=opinion + " " + data.state, more=entry)
-    )
-    return entry
 
 
 @app.post("/api/jobs/{id}/cancel")

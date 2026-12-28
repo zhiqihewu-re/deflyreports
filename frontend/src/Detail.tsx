@@ -1,3 +1,4 @@
+import { gradeLabel } from "./reviewLabels";
 import { ownerKey } from "./Delivery";
 import { Review51 } from "./Review51";
 import { Publication } from "./Delivery";
@@ -101,7 +102,7 @@ export function Handling({ record }) {
       {record.note && <p>处理说明　{record.note}</p>}
       {record.response && (
         <p>
-          整改回复　{record.response}　{record.handled}
+          历史回复　{record.response}　{record.handled}
         </p>
       )}
     </div>
@@ -112,7 +113,7 @@ function History({ items }) {
   return (
     <details className="rv-hide padded">
       <summary>历史意见与人工处理 · {items.length} 条（只读）</summary>
-      <p>以下记录保留原处理信息，不计入当前正式意见，不可转整改。</p>
+      <p>以下记录保留原处理信息，不计入当前正式意见。</p>
       {items.map((f, i) => (
         <article className="rv-item" key={i}>
           <span className="tag amber">{f.historyStatus}</span>　{f.opinionId}
@@ -342,7 +343,7 @@ export function Detail({ id, jobs, initialIndex, professional, prefs }) {
           a.leadBatches?.length > 0 ||
           a.decisions?.length > 0) && (
           <details className="padded rv-hide">
-            <summary>专业过程追溯 · 初稿与裁决（不作为整改依据）</summary>
+            <summary>专业过程追溯 · 初稿与裁决（仅供追溯）</summary>
             <Data value={a.candidates} />
             <Data value={a.withheld} />
             <Data value={a.sections} />
@@ -586,7 +587,7 @@ export function Detail({ id, jobs, initialIndex, professional, prefs }) {
                 return (
                   <div key={k}>
                     <h3>
-                      {k}　{items.length}
+                      {gradeLabel(k)}　{items.length}
                     </h3>
                     {items.map((f) =>
                       issueCard(f, a, j, fs[initialIndex] === f),
@@ -596,7 +597,7 @@ export function Detail({ id, jobs, initialIndex, professional, prefs }) {
               })}
             </section>
             <section className="panel padded stack">
-              <h2>三　{v4 ? "五板块核查明细" : "历史核查明细"}</h2>
+              <h2>三　{v4 ? "审查明细" : "历史核查明细"}</h2>
               {v4 ? (
                 <FiveSections job={j} />
               ) : (
