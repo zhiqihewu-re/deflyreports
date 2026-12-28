@@ -195,6 +195,7 @@ const errorKinds = {
 };
 function NetworkTrace({ trace }) {
   if (!trace || !Number.isFinite(trace.totalMs)) return null;
+  const failure = trace.providerError;
   return (
     <details open>
       <summary>网络传输 · {trace.totalMs} 毫秒</summary>
@@ -205,6 +206,24 @@ function NetworkTrace({ trace }) {
         </p>
       )}
       {trace.httpStatus && <p>HTTP {trace.httpStatus}</p>}
+      {failure && (
+        <div style={{ overflowWrap: "anywhere" }}>
+          <p>
+            {failure.role} · 第 {failure.batch} 批 · {failure.model} · {failure.revision}
+          </p>
+          {(failure.code || failure.type || failure.param) && (
+            <p>供应商错误　{[failure.code, failure.type, failure.param].filter(Boolean).join(" · ")}</p>
+          )}
+          {!!failure.indicators?.length && <p>响应关键词　{failure.indicators.join("、")}</p>}
+          <p>
+            请求体 {failure.requestBytes} 字节 · 预计输入 {failure.estimatedInput} Token
+            {" · "}图片 {Object.keys(failure.imageSizes || {}).length} 张
+          </p>
+          {Object.entries(failure.imageSizes || {}).map(([page, size]) => (
+            <span key={page}>{page}　{Array.isArray(size) ? size.join(" × ") : "尺寸未知"}　</span>
+          ))}
+        </div>
+      )}
       {trace.providerRequestId && (
         <p style={{ overflowWrap: "anywhere" }}>
           供应商请求号　<code>{trace.providerRequestId}</code>

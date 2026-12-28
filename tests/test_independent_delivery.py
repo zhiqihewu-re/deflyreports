@@ -11,18 +11,6 @@ from test_ab_flow import Mock, simulate
 
 
 class Delivery(TestCase):
-    def test_targets_only_linked_labels(self):
-        rec = dict(params=[dict(文书ID="X")])
-        d = dict(routes={(1, "直接记录", 1): dict(relation=dict(来源文书ID="X"))},
-                 core=[dict(报告编号="private", 检测项目=[
-                     dict(项目名称="抗拉强度", 子项名称="实测610", 单位="MPa",
-                          相关条件="610 MPa", 报告实测值="610"),
-                     dict(项目名称="610 MPa", 子项名称="合格", 单位="MPa")])])
-        self.assertEqual(groups.technical_targets(1, rec, [d]),
-                         [dict(来源文书ID="X", 项目名称="抗拉强度", 单位="MPa")])
-        self.assertFalse(groups.technical_targets(2, rec, [d]))
-        self.assertFalse(groups.technical_targets(1, dict(params=[dict(文书ID="Y")]), [d]))
-
     def test_report_reference_cannot_add_report_images(self):
         rec = dict(id="T", pages=["1.1"])
         report = dict(id="R", pages=["1.2"], batch=1)
@@ -45,7 +33,7 @@ class Delivery(TestCase):
             self.assertNotIn("复算结果", packet["核算结果"][1])
             self.assertEqual(packet["技术复算结果"][0]["行号"], 2)
             self.assertEqual(packet["技术复算结果"][0]["复算结果"], "50 MPa")
-        self.assertNotIn("intermediate",str(data))
+        self.assertEqual(data["技术核算说明"], [dict(行号=1, 核算说明="intermediate")])
         self.assertIn("intermediate",str(origin))
 
     def test_empty_table_supplement_once_even_if_empty_again(self):
@@ -69,7 +57,69 @@ class Delivery(TestCase):
         self.assertEqual(v5_transport.wall_seconds(rows,2),101)
 
 
+    def test_record_pages_survive_technical_failure(self):
+        c = Mock(fail={("技术", 1)})
+        audit, _ = simulate(c)
+        self.assertFalse(c.wire["核心", 1]["核算结果"])
+        self.assertEqual(c.wire["核心", 1]["记录来源"][0]["来源页"], ["1.1"])
+        core = next(r for r in c.requests if r["role"] == "核心" and r["batch"] == 1)
+        self.assertEqual(core["images"], ["1.2", "1.1"])
+        self.assertEqual(audit["modelRouting"]["reports"][0]["pages"], ["1.2"])
+
+    def test_joint_records_never_promote_another_reports_values(self):
+        from test_c2_routing import JointSourceTransfer
+        fixture = JointSourceTransfer()
+        fixture.setUp()
+        raw = [dict(来源文书ID=k, 页ID=f"2.{n}", 填写原文=f"{k} 0.2%屈服力 247 kN")
+               for n, k in enumerate("ABC", 1)]
+        fixture.audit["sectionOutputs"] = {"技术-1": {"原始填写": raw}}
+        for report, expected, direct in zip(fixture.docs, ["AB","BC",""], [["2.1","2.2"],["2.3"],[]]):
+            sources, pages = groups.comparison_sources(fixture.audit, report, {"2.1","2.2","2.3"})
+            self.assertEqual(pages, direct)
+            self.assertEqual([v for s in sources for v in s["原始填写"]],
+                             [v for v in raw if v["来源文书ID"] in expected])
+        sources, pages = groups.comparison_sources(fixture.audit, fixture.docs[0], {"2.1"})
+        self.assertEqual(pages, ["2.1"])
+        self.assertEqual(len(sources), 1)
+
+
 class Recovery(TestCase):
+    def test_http_400_trace_excludes_free_text_and_credentials(self):
+        from backend import studio
+        events, requests = [], []
+
+        def respond(req):
+            requests.append(req)
+            return httpx.Response(400, headers={"x-request-id": "fixture-id"},
+                                  json={"error": dict(code="InvalidParameter", param="sk-secret",
+                                                      message="json_schema secret")})
+
+        async def run():
+            stage = studio.initial()["技术"].model_dump()
+            stage.update(role="技术", model="fixture", supportsThinking=True,
+                         capacityAdvisory=[], jsonMode="configured", imageJson="configured",
+                         thinkingJson="configured", contextWindow=128000, maxCompletion=32000,
+                         inputPrice=.7, outputPrice=2.8)
+            cfg = SimpleNamespace(runtime=dict(engine="V5.1", stages=[stage]),
+                                  key="sk-secret", url="https://offline.invalid",
+                                  model="fixture", inputPrice=.7, outputPrice=2.8)
+            plan = dict(engine="V5.1", estimate=dict(stages=[], concurrency=1))
+            async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+                client = Client(http, cfg, plan, [], lambda *args, **kw: events.append(kw),
+                                lambda *args: "ticket", self.fail)
+                with self.assertRaisesRegex(ValueError, "HTTP 400"):
+                    await client.call("技术", {"记录试验参数": ["secret"]}, {})
+                self.assertEqual(client.requests[0]["settlement"], "用量未知")
+
+        asyncio.run(run())
+        self.assertEqual(len(requests), 1)
+        trace = next(e["networkTrace"] for e in events if e.get("networkTrace"))
+        self.assertEqual(trace["providerRequestId"], "fixture-id")
+        self.assertEqual(trace["providerError"]["indicators"], ["json_schema"])
+        self.assertEqual(trace["providerError"]["code"], "InvalidParameter")
+        self.assertEqual(trace["providerError"]["requestBytes"], len(requests[0].content))
+        self.assertNotIn("secret", str(trace))
+
     def test_one_retry_only_for_connection_or_explicit_refusal(self):
         ok=httpx.Response(200,json={"choices":[{}]})
         denied=httpx.Response(429,json={"error":"busy"},headers={"Retry-After":"0"})
@@ -123,13 +173,12 @@ class SupplementTests(TestCase):
         self.assertEqual(schema["required"],["补充说明"])
         self.assertEqual(schema["properties"]["补充说明"]["required"],["Q2","Q4"])
 
-    def test_unavailable_target_hint_does_not_stop_primary_requests(self):
-        with patch.object(groups,"technical_targets",side_effect=RuntimeError):
-            c=Mock()
-            audit,_=simulate(c)
-            self.assertEqual(len(audit["modelResults"]),2)
-            self.assertIn(("核心",2),c.wire)
-            self.assertIn(("结论",2),c.wire)
+    def test_independent_records_without_report_targets(self):
+        c = Mock()
+        audit, _ = simulate(c)
+        self.assertEqual(len(audit["modelResults"]), 2)
+        self.assertNotIn("待核量", c.wire["技术", 1])
+        self.assertIn(("结论", 2), c.wire)
 
     def test_supplement_inherits_original_image_scope(self):
         from backend.v51_coverage import execution

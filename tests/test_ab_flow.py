@@ -178,7 +178,7 @@ class TestB(unittest.TestCase):
         self.assertEqual(len(f),8)
         self.assertEqual([x["kind"] for x in f].count("未分类"),2)
         self.assertEqual(a["applicableStandards"],[])
-        self.assertEqual([x["images"] for x in c.requests if x["role"]=="核心"],[["1.2"],["2.2"]])
+        self.assertEqual([x["images"] for x in c.requests if x["role"]=="核心"],[["1.2","1.1"],["2.2","2.1"]])
         for i in (1,2):
             self.assertEqual(len(c.wire["核心",i]["核算结果"]),1)
             last=c.wire["结论",i]

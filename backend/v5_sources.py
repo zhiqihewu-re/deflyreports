@@ -8,16 +8,14 @@ from contextvars import ContextVar
 from time import monotonic
 from copy import deepcopy
 from datetime import date
-from pathlib import Path
 
 from bs4 import BeautifulSoup
 from sqlalchemy import func, select
 
 from . import standards, source_links
 from .documents import grid
-from .library import ROOT_MD, Block, Doc
+from .library import Block, Doc
 from .store import Session, db
-from .v4_images import encode_image, render
 from .v5_method_sources import (
     compact,
     method_order,
@@ -124,25 +122,6 @@ def published(code):
                 select(Block).where(Block.doc == doc.id).order_by(Block.number)
             )
         ]
-
-
-IMAGE = re.compile(r"!\[[^\]]*\]\(<?([^\s)>]+)>?(?:\s+[^)]*)?\)")
-
-
-def image_source(filename, link):
-    if ":" in link or link.startswith(("/", "\\")) or Path(filename).is_absolute():
-        return None
-    root = ROOT_MD.resolve()
-    for base in ((root / filename).parent, root):
-        path = (base / link.replace("\\", "/")).resolve()
-        if (
-            path.is_relative_to(root)
-            and path.is_file()
-            and path.suffix.lower() in (".jpg", ".jpeg", ".png")
-        ):
-            image = render(path, 1)
-            return encode_image(image), image.size
-    return None
 
 
 def local_candidates(blocks, topics):
@@ -523,44 +502,11 @@ def prepare(rows, selectors, lane, max_chars, items=(), fallback=()):
                     eligible.append(code)
             active = eligible
 
-    # Interleave images by source too. One standard containing a series of
-    # illustrations cannot consume all available slots ahead of other standards.
-    queues, image_markers = {}, {}
     for code, blocks in chosen.items():
         if orders[code] or not blocks:
             gaps.append(
                 code + (" 容量内只提供部分条文" if blocks else " 容量内未取得条文")
             )
-        queues[code] = {}
-        for i in blocks:
-            block = blocks[i]
-            for link in IMAGE.findall(block["原文"]):
-                identity = (block.get("文件", ""), link)
-                queues[code].setdefault(identity, []).append((block, link))
-    while any(queues.values()):
-        for code, queue in queues.items():
-            if queue:
-                identity = next(iter(queue))
-                parts = queue.pop(identity)
-                if identity not in image_markers:
-                    try:
-                        asset = image_source(*identity) if len(images) < 6 else None
-                    except (OSError, ValueError, RuntimeError):
-                        asset = None
-                    if asset:
-                        marker = f"规范图 {len(images) + 1}"
-                        images.append(
-                            (f"{marker} {code} {parts[0][0]['出处']}", *asset)
-                        )
-                        image_markers[identity] = marker
-                    else:
-                        image_markers[identity] = (
-                            "规范图未取得" if len(images) < 6 else "规范图超出本包容量"
-                        )
-                        gaps.append(parts[0][0]["出处"] + " " + image_markers[identity])
-                for block, link in parts:
-                    block.setdefault("关联图", {})[link] = image_markers[identity]
-    for code, blocks in chosen.items():
         if blocks:
             if lane == "B":
                 for block in blocks.values():

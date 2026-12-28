@@ -152,46 +152,64 @@ def images(group):
     return group["pages"] + group.get("referencePages", [])
 
 
-def technical_targets(batch, rec, reports):
-    """Project only measurement labels from explicit direct document links."""
-    targets = []
-    owners = {p.get("文书ID") for p in rec["params"] if p.get("文书ID")}
-    for report in reports:
-        for (group, use, _), route in report["routes"].items():
-            owner = route["relation"].get("来源文书ID")
-            if group != batch or use != "直接记录" or owner not in owners:
+def comparison_sources(audit, report, allowed):
+    """Use declared document links even when the technical call returned no rows."""
+    sources, originals = [], []
+    for i, rec in enumerate(audit["modelRouting"]["records"], 1):
+        members = defaultdict(list)
+        for item in rec["params"]:
+            key = item.get("文书ID") or None
+            for page in item.get("所属页", []):
+                if page in allowed and page in rec["pages"] and page not in members[key]:
+                    members[key].append(page)
+        receipt = audit["sectionOutputs"].get(f"技术-{i}", {})
+        raw = receipt.get("原始填写", []) if isinstance(receipt, dict) else []
+        for (batch, purpose, number), route in report["routes"].items():
+            if batch != i:
                 continue
-            for core in report["core"]:
-                for test in core.get("检测项目", []):
-                    labels = {}
-                    for key in ("项目名称", "子项名称", "单位"):
-                        value = test.get(key, "")
-                        # No free-text conditions, equations, numeric values or verdicts.
-                        if isinstance(value, str) and re.fullmatch(
-                            r"[A-Za-z\u4e00-\u9fffα-ωΑ-Ωμ°℃%‰/·²³_（）()、\- ]+", value
-                        ) and not re.search("合格|符合|判定|实测|结果为", value):
-                            labels[key] = value
-                    if labels.get("项目名称") or labels.get("子项名称"):
-                        target = dict(来源文书ID=owner, **labels)
-                        if target not in targets:
-                            targets.append(target)
-    return targets
+            key = route["relation"].get("来源文书ID") or None
+            pages = members.get(key, [])
+            # A legacy relation can refer to a single unnamed record group.
+            if not pages or (not key and len(members) != 1):
+                continue
+            fields = []
+            for row in raw if isinstance(raw, list) else ():
+                owner = row.get("来源文书ID") if isinstance(row, dict) else None
+                if (owner and owner == key) or (not owner and len(members) == 1):
+                    fields.append(row)
+            sources.append(dict(记录组=rec["id"], 来源文书ID=key or "", 用途=purpose,
+                                关系序号=number, 来源页=pages, 原始填写=fields))
+            if purpose == "直接记录":
+                originals.extend(pages)
+    return sources, list(dict.fromkeys(originals))
 
 
-def comparison_packet(data):
-    """Keep all rows and addresses. Only the technical receipt owns intermediate work."""
+def comparison_packet(data, refs=None):
+    """Keep original values separate from calculation notes and final results."""
+    if refs is None:
+        refs = {}
+
     def split(rows):
-        raw, final = [], []
+        raw, final, notes = [], [], []
         for number, row in enumerate(rows, 1):
             identity = {k: v for k, v in row.items()
                         if k not in ("核算说明", "记录表原值", "复算结果")}
             raw.append(dict(identity, 行号=number, 记录表原值=row.get("记录表原值", "")))
+            if row.get("核算说明"):
+                notes.append(dict(行号=number, 核算说明=row["核算说明"]))
             if row.get("复算结果"):
-                final.append(dict(identity, 行号=number, 复算结果=row["复算结果"]))
-        return dict(核算结果=raw, 技术复算结果=final)
+                ref = f"C{len(refs) + 1}"
+                refs[ref] = row["复算结果"]
+                final.append(dict(identity, 行号=number, 复算引用=ref, 复算结果=refs[ref]))
+        return dict(核算结果=raw, 技术复算结果=final, 技术核算说明=notes)
 
     result = dict(data, **split(data["核算结果"]))
     for key in ("支撑资料", "用途未确定的关联资料"):
         if key in data:
             result[key] = [dict(item, **split(item["核算结果"])) for item in data[key]]
     return result
+
+
+def resolve_calculations(row, refs):
+    """Dereference only the model's selections within this report packet."""
+    return "\n".join(refs.get(key, "") for key in row.get("复算引用", []))

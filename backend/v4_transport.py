@@ -334,10 +334,6 @@ class Client:
             "originalDigests": {
                 k: sha256(v.encode("ascii")).hexdigest() for k, v in urls.items()
             },
-            "standardImageDigests": [
-                sha256(uri.encode("ascii")).hexdigest()
-                for _, uri, _ in data.get("_标准图", [])
-            ],
             "finishReasonCaptured": True,
             "evidence": [
                 {k: e.get(k) for k in ("规范键", "版本", "状态")}
@@ -411,7 +407,11 @@ class Client:
                     )
                 ):
                     state["capacityRejected"] = True
-            if not resp.is_success:
+            if not resp.is_success or obj.get("error"):
+                network_probe.provider_error(
+                    resp, error, model=body["model"], role=r, batch=batch,
+                    estimated_input=ip, dimensions=sizes, revision=self.receipt_contract,
+                )
                 record(
                     r,
                     "供应商容量拒绝，未重发"
@@ -419,6 +419,7 @@ class Client:
                     else "供应商返回异常，未重发",
                     httpStatus=resp.status_code,
                     requestId=ticket,
+                    **network_probe.metadata(),
                 )
             usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
             i, o = usage.get("prompt_tokens"), usage.get("completion_tokens")

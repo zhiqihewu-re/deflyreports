@@ -130,6 +130,34 @@ def extensions():
     return {}
 
 
+def provider_error(response, error, *, model, role, batch, estimated_input, dimensions, revision):
+    """Only persist bounded identifiers and recognized diagnostic facts, never echoed text."""
+    with suppress(Exception):
+        probe = _active.get()
+        if probe is None:
+            return
+        probe.headers(response)
+        info = dict(model=model, role=role, batch=batch, revision=revision,
+                    estimatedInput=estimated_input, imageSizes=dimensions,
+                    requestBytes=len(response.request.content))
+        probe.data["providerError"] = info
+        if not isinstance(error, dict):
+            return
+        for field in ("code", "type", "param"):
+            value = error.get(field)
+            if isinstance(value, (str, int)) and re.fullmatch(r"[a-zA-Z0-9_.\[\]-]{1,96}", str(value)):
+                if not str(value).lower().startswith(("sk-", "bearer", "key-", "token-")):
+                    info[field] = value
+        message = str(error.get("message", "")).lower()
+        # Third-party errors may echo any part of an uploaded report or credentials.
+        info["indicators"] = [word for word in (
+            "context length", "input length", "max_tokens", "response_format",
+            "json_schema", "invalid parameter", "invalid image", "image size",
+            "content inspection", "data inspection", "inappropriate content",
+            "sensitive content", "content filter", "unsupported", "quota", "rate limit",
+        ) if word in message]
+
+
 def finish(exc=None):
     with suppress(Exception):
         probe = _active.get()

@@ -40,6 +40,42 @@ class Joint(Mock):
 
 
 class DocumentGroups(unittest.TestCase):
+    def test_dynamic_demands_and_source_references(self):
+        class Selection(Joint):
+            async def call(self, role, data, labels, batch):
+                reply, partial = await super().call(role, data, labels, batch)
+                if role == "技术":
+                    for row in reply["核算结果"]:
+                        row["复算结果"] = row["来源文书ID"] + " 2.500 %"
+                if role == "核心":
+                    direct = data["技术复算结果"]
+                    extra = data["支撑资料"][0]["技术复算结果"]
+                    reply["逐项审查"][0]["复算引用"] = [
+                        extra[0]["复算引用"], direct[1]["复算引用"]]
+                return reply, partial
+
+        frame = grouped()
+        demand = [dict(核算项目="任意派生量 α(0.2%)", 对象及条件="甲、乙", 单位="％")]
+        frame["记录试验参数"][0]["独立核算需求"] = demand
+        c = Selection(frame=frame)
+        audit, _ = simulate(c)
+        self.assertEqual(c.wire["技术", 1]["记录试验参数"][0]["独立核算需求"], demand)
+        self.assertNotIn("独立核算需求", c.wire["技术", 2]["记录试验参数"][0])
+        self.assertNotIn("复算结果", audit["sectionOutputs"]["核心-1"]["逐项审查"][0])
+        self.assertEqual(audit["coreRows"][0]["复算结果"], "C 2.500 %\nB 2.500 %")
+        self.assertEqual(document_groups.resolve_calculations(
+            dict(复算引用=["无此行"], 复算结果="99"), {}), "")
+
+    def test_product_evidence_is_shared_without_report_answers(self):
+        source = dict(标准号="X", 原文片段=[dict(出处="规范表", 原文="多项规定值")])
+        def lookup(items, lane):
+            return ([dict(source, 检索依据="报告实测值")] if lane == "B" else []), [], []
+        c = Joint(frame=grouped())
+        simulate(c, retrieve=lookup)
+        for batch in (1, 2):
+            self.assertEqual(c.wire["技术", batch]["产品规范"], [source])
+            self.assertNotIn("报告实测值", str(c.wire["技术", batch]))
+
     def test_complete_transfer(self):
         frame = grouped()
         original = deepcopy(frame)
@@ -50,7 +86,7 @@ class DocumentGroups(unittest.TestCase):
         images = {(x["role"],x["batch"]):x["images"] for x in c.requests}
         self.assertEqual(images["技术",1],["1.1","1.2","2.1"])
         self.assertEqual(images["技术",2],["2.1"])
-        self.assertEqual(images["核心",1],["2.2","2.1"])
+        self.assertEqual(images["核心",1],["2.2","2.1","1.1","1.2"])
         self.assertEqual(images["结论",1],[])
         self.assertEqual([x["文书ID"] for x in c.wire["技术",1]["记录试验参数"]],["A","B"])
         core = c.wire["核心",1]

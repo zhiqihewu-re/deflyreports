@@ -10,15 +10,14 @@ def packet(stage, data, labels, sizes, urls=None):
     allowed = {
         "通用": set(),
         "框架": set(),
-        "技术": {"审查资料", "待核量", "补充任务", "记录试验参数", "方法规范", "_标准图"},
-        "核心": {"审查资料", "技术复算结果", "报告核心数据", "核算结果", "支撑资料", "用途未确定的关联资料", "关联说明", "判定资料", "_标准图"},
+        "技术": {"审查资料", "补充任务", "记录试验参数", "方法规范", "产品规范"},
+        "核心": {"审查资料", "技术复算结果", "技术核算说明", "记录来源", "报告核心数据", "核算结果", "支撑资料", "用途未确定的关联资料", "关联说明", "判定资料"},
         "结论": {"报告总结论", "逐项审查", "已发现问题"},
         "分级": {"问题"},
     }
     if set(data) - allowed[role] or (labels and role in ("结论", "分级")):
         raise ValueError("请求超出阶段范围")
-    payload = {k: v for k, v in data.items() if k != "_标准图"}
-    parts = [{"type": "text", "text": compact(payload)}] if payload else []
+    parts = [{"type": "text", "text": compact(data)}] if data else []
     for key in labels:
         parts.extend(
             (
@@ -26,18 +25,6 @@ def packet(stage, data, labels, sizes, urls=None):
                 {
                     "type": "image_url",
                     "image_url": {"url": urls[key] if urls is not None else ""},
-                },
-            )
-        )
-    source_sizes = {}
-    for index, (label, uri, size) in enumerate(data.get("_标准图", [])):
-        source_sizes[f"规范图{index}"] = size
-        parts.extend(
-            (
-                {"type": "text", "text": label},
-                {
-                    "type": "image_url",
-                    "image_url": {"url": uri if urls is not None else ""},
                 },
             )
         )
@@ -55,8 +42,8 @@ def packet(stage, data, labels, sizes, urls=None):
         stage,
         prompt,
         compact(sizing),
-        [*labels, *source_sizes],
-        {**sizes, **source_sizes},
+        labels,
+        sizes,
     )
     return dict(**parameters, messages=model_data), tokens
 

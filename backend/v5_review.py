@@ -89,6 +89,8 @@ def project(value, shape, errors, path=""):
             return {k: v for k, v in value.items() if isinstance(v, str)}
         if path == "/核算结果" and "对象及测次" not in value:
             shape = {k: v for k, v in shape.items() if k != "对象及测次"}
+        if path == "/记录试验参数" and "独立核算需求" not in value:
+            shape = {k: v for k, v in shape.items() if k != "独立核算需求"}
         if path == "/逐项审查":
             # Archived transfers used a single top-level issue list.
             extra = {"报告原判定", "指标比较", "传递问题", "报告值比较式", "记录及复算比较式"}
@@ -338,16 +340,16 @@ async def review(result, client, save, write):
 
     async def retrieve(n, batch, items, lane):
         try:
-            texts, images, gaps = await lookup(MATERIAL_SECONDS, sources.retrieve, items, lane)
+            texts, _, gaps = await lookup(MATERIAL_SECONDS, sources.retrieve, items, lane)
         except Exception as exc:
             propagate(exc)
-            texts, images, gaps = [], [], ["检索异常 " + type(exc).__name__]
+            texts, gaps = [], ["检索异常 " + type(exc).__name__]
         audit["sources"].append(
-            dict(板块=n, 组=batch, 资料=texts, 缺口=gaps, 规范图=[x[0] for x in images])
+            dict(板块=n, 组=batch, 资料=texts, 缺口=gaps)
         )
         for msg in gaps:
             fault(n, "规范原文", msg, batch)
-        return texts, images
+        return texts
 
     async def standards():
         try:
@@ -389,21 +391,20 @@ async def review(result, client, save, write):
             dict(row, 用途=purpose, 组=group, 来源页=pages) for row in confirmed
         )
 
-    async def technical(i, pages, params, query):
+    async def technical(i, pages, params, query, criteria_jobs):
         group = dict(组=i, 页=pages, 状态="检索中", 开始=time.time())
         audit["technicalGroups"].append(group)
         rec = audit["modelRouting"]["records"][i - 1]
-        texts, images = await retrieve(3, i, query, "A")
+        texts = await retrieve(3, i, query, "A")
+        # Reuse only source excerpts. No report readings, limits transcribed
+        # from the report, verdicts or query metadata enter the calculation.
+        related = [(doc, job) for doc, job in criteria_jobs
+                   if any(batch == i for batch, _, _ in doc["routes"])]
+        await asyncio.gather(*(job for _, job in related))
+        products = [dict(标准号=item.get("标准号", ""), 原文片段=item.get("原文片段", []))
+                    for doc, _ in related for item in doc.get("material", [])]
         group.update(就绪=time.time(), 状态="审查中")
-        payload = document_groups.packet(rec, dict(记录试验参数=params, 方法规范=texts, _标准图=images))
-        try:
-            targets = document_groups.technical_targets(i, rec, docs)
-        except Exception as exc:
-            propagate(exc)
-            fault(3, "技术", "待核量索引不可用，继续独立核算 " + type(exc).__name__, i)
-            targets = []
-        if targets:
-            payload["待核量"] = targets
+        payload = document_groups.packet(rec, dict(记录试验参数=params, 方法规范=texts, 产品规范=products))
         images_sent = document_groups.images(rec)
         reply = await ask(3, "技术", payload, images_sent, i)
         # One optional follow-up per group. Only request missing output,
@@ -455,11 +456,17 @@ async def review(result, client, save, write):
         sections[2]["progress"] = (
             f"{sum('结束' in x for x in audit['technicalGroups'])}/{len(records)}"
         )
-        save_applicable(reply, texts, pages, "试验方法", i)
+        save_applicable(reply, [*texts, *products], pages, "试验方法", i)
         save(result)
 
     async def core(i, d):
-        texts, images = d.get("material", ([], []))
+        texts = d.get("material", [])
+        allowed = set(labels).intersection(estimate["imageScopes"].get("核心", labels))
+        sources, record_pages = document_groups.comparison_sources(audit, d, allowed)
+        # Reference images must not change ownership or the report's primary pages.
+        refs = list(dict.fromkeys([*d.get("referencePages", []), *record_pages]))
+        audit["modelRouting"]["reports"][i - 1]["referencePages"] = refs
+        images = list(dict.fromkeys([*d["pages"], *refs]))
         try:
             data, links = model_dispatch.payload(audit, d)
         except Exception as exc:
@@ -470,11 +477,13 @@ async def review(result, client, save, write):
             {k: v for k, v in row.items() if k not in REPORT_HEADER}
             for row in d["core"]
         ]
+        refs = {}
+        comparison = document_groups.comparison_packet(data, refs)
         reply = await ask(
             4,
             "核心",
-            document_groups.packet(d, dict(报告核心数据=report_data, **document_groups.comparison_packet(data), 判定资料=texts, _标准图=images)),
-            document_groups.images(d),
+            document_groups.packet(d, dict(报告核心数据=report_data, **comparison, 判定资料=texts, 记录来源=sources)),
+            images,
             i,
         )
         # The report batch owns the transcription, independent of model-supplied identifiers.
@@ -499,6 +508,8 @@ async def review(result, client, save, write):
             for key, groups in links.items():
                 d[key].extend(dict.fromkeys(groups))
         rows = reply["逐项审查"]
+        for row in rows:
+            row["复算结果"] = document_groups.resolve_calculations(row, refs)
         audit["coreRows"].extend(dict(x, 报告组=i, 来源页=d["pages"]) for x in rows)
         save_applicable(reply, texts, d["pages"], "报告判定", i)
         save(result)
@@ -613,10 +624,10 @@ async def review(result, client, save, write):
                 "B",
             )
 
-        async def work():
+        async def work(criteria_jobs):
             await asyncio.gather(
                 *(
-                    isolated(3, "技术", i, technical(i, p, params[i], record_queries[i]))
+                    isolated(3, "技术", i, technical(i, p, params[i], record_queries[i], criteria_jobs))
                     for i, p in enumerate(records, 1)
                 )
             )
@@ -624,9 +635,9 @@ async def review(result, client, save, write):
             finish(3, any(audit["sectionOutputs"].get(f"技术-{i}") for i in params))
 
         async def reports_work():
-            await asyncio.gather(
-                work(), *(isolated(4, "规范原文", i, criteria(i, d)) for i, d in enumerate(docs, 1))
-            )
+            jobs = [(d, asyncio.create_task(isolated(4, "规范原文", i, criteria(i, d))))
+                    for i, d in enumerate(docs, 1)]
+            await asyncio.gather(work(jobs), *(job for _, job in jobs))
             await asyncio.gather(*(isolated(4, "核心", i, core(i, d)) for i, d in enumerate(docs, 1)))
             finish(
                 4,

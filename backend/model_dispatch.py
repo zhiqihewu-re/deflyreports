@@ -152,7 +152,7 @@ def _record_data(frame, plan, records):
         rec["params"].append(dict(
             所属页=refs, 记录文书=row.get("记录文书", ""), 样品名称=row.get("样品名称", ""),
             试验项目=row["试验项目"],
-            **{k: row[k] for k in _IDENTITY if k in row},
+            **{k: row[k] for k in (*_IDENTITY, "独立核算需求") if k in row},
         ))
         rec["relations"].extend(row.get("报告关系", []))
 
