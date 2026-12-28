@@ -7,13 +7,12 @@ import { useQuery } from "@tanstack/react-query";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   CircleUserRound,
-  ShieldCheck,
   ArrowLeft,
   X,
   Building2,
   ChevronDown,
 } from "lucide-react";
-import { api, cache, date, elapsed, money, refresh, useApp } from "./api";
+import { api, cache, date, money, refresh, useApp } from "./api";
 import { Options } from "./Options";
 import "./accounts.css";
 

@@ -116,7 +116,7 @@ def execution_scope(c, opt, ticket):
 
 def batches(files, folders):
     """Partition once on the server. Never guess between competing report owners."""
-    from .rectify import group_upload
+    from .upload_groups import group_upload
     if not files:
         raise HTTPException(422, "请选择材料")
     if len(files) == 1:

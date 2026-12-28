@@ -1,18 +1,9 @@
-"""Local file grouping and read-only lookup of published issues."""
+"""Group uploaded files locally before review."""
 
 import json, re, tempfile
 from pathlib import Path
 from fastapi import HTTPException, UploadFile
 from .documents import batch_preview
-from .delivery import partition_delivery
-
-
-def combined(s, j):
-    return partition_delivery(j.result)[0]
-
-
-def primary(s, j):
-    return list(enumerate(combined(s, j)))
 
 
 TOKEN = re.compile(

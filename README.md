@@ -2,6 +2,19 @@
 
 第一版基线取自原 18063 运行版源码。工作台和公司接口共用审查核心及任务库，通过机构账号或 SaaS 应用的租户授权分别受理。公司接口默认入库，开启租户审查授权及生效模型后才由 Worker 派发。「已入库」表示尚未执行审查。
 
+## 开发验收
+
+工作台展示见[前端展示规范](docs/前端展示规范.md)。[历史稿](docs/archive/)仅用于追溯旧版讨论和提示词。[C2 原文](docs/C2-六份提示词.md)仍由回归测试读取。
+
+可用保存的 `*-view.json` 离线核对审查概览。进入 `frontend`，使用已安装的依赖和 Playwright Chromium 执行以下命令。使用本机 Chrome 时可设置环境变量 `CHROME_PATH` 指向可执行文件。
+
+```powershell
+npm run build -- --outDir test-results/replay
+node tests/replay.cjs ../../../dev-test/8002-live-acceptance/reading-deployed-12 test-results/replay
+```
+
+脚本在浏览器中拦截请求并使用本地文件回放，逐项检查正式意见和规范异常的顺序、编号、标题、说明与依据。此项不验证真实审查或下载接口。
+
 ## 本机环境
 
 在仓库的开发工作树内执行以下命令。需要 PowerShell、Git 和正在运行的 Docker Desktop。

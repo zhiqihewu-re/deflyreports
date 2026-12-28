@@ -132,7 +132,6 @@ function Workspace({
   const [trace, inspect] = useState(traceOpen && canTrace);
   const [directory, toggleDirectory] = useState(traceOpen && canTrace);
   useEffect(() => inspect(traceOpen && canTrace), [traceOpen, canTrace]);
-  const [target, jump] = useState("");
   const filters = useRef(new Map<number, [string, string]>());
   const [term, search] = useState("");
   const [kind, classify] = useState("");
@@ -178,7 +177,6 @@ function Workspace({
     const prior = filters.current.get(n);
     if (key.startsWith("报告逐项审查-")) onlyExceptions(0);
     setTab(n);
-    jump(key);
     search(key ? "" : prior?.[0] || "");
     classify(key ? "" : prior?.[1] || "");
     requestAnimationFrame(() => {

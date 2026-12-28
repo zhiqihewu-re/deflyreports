@@ -67,23 +67,6 @@ def decimal_text(value):
         return str(Decimal(value.numerator) / Decimal(value.denominator))
 
 
-def range_check(values, limit, comparison, unit, basis):
-    """Check a method's replicate range without dropping observations."""
-    if len(values) < 2 or limit < 0 or comparison not in ("<", "<="):
-        raise ValueError("允许差须有至少两次测量、非负上限及明确比较符")
-    if not all(isinstance(x, str) and x.strip() for x in (unit, basis)):
-        raise ValueError("允许差须注明单位与适用依据")
-    spread = max(values) - min(values)
-    return dict(
-        spread=decimal_text(spread),
-        limit=decimal_text(limit),
-        comparison=comparison,
-        unit=unit,
-        basis=basis,
-        within=spread <= limit if comparison == "<=" else spread < limit,
-    )
-
-
 def screen(spec: OutlierCheck, *, exact=None):
     """Report original 1-based positions. Never remove a product failure by limit."""
     values = exact if exact is not None else spec.values

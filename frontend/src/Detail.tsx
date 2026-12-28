@@ -215,7 +215,7 @@ function printReport() {
   );
   window.print();
 }
-export function Detail({ id, jobs, initialIndex, professional, prefs }) {
+export function Detail({ id, initialIndex, professional, prefs }) {
   const [desk, switchDesk] = useState(professional);
   useEffect(() => switchDesk(professional), [professional]);
   const base = "jobs/" + id;

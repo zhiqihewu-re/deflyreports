@@ -1,32 +1,4 @@
 """Address report text without re-evaluating the model’s decisions."""
-from collections import defaultdict
-
-
-def page_targets(docs, records):
-    targets = defaultdict(set)
-    for doc in docs:
-        for page in doc["pages"]:
-            targets[page].add(doc["batch"])
-    for i, pages in enumerate(records, 1):
-        routes = [(doc["batch"], route["whole"]) for doc in docs
-                  for (idx, _, _), route in doc["routes"].items() if idx == i]
-        owners = {batch for batch, _ in routes}
-        if len(owners) == 1 and any(whole for _, whole in routes):
-            for page in pages:
-                targets[page].update(owners)
-    return targets
-
-
-def owner(positions, targets):
-    """Legacy addresses only. Numeric values inside prose are never addresses."""
-    if isinstance(positions, str):
-        positions = [positions]
-    batches = set()
-    for page in positions or []:
-        if not isinstance(page, str) or len(targets.get(page, ())) != 1:
-            return None
-        batches.update(targets[page])
-    return next(iter(batches)) if len(batches) == 1 else None
 
 
 def includes(doc, address):

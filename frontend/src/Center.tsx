@@ -4,12 +4,10 @@ import {copyText} from "./browserSupport"
 import { useState, useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Plus,
   Search,
   Files,
   SlidersHorizontal,
   Palette,
-  ArrowRight,
   Copy,
   UploadCloud,
 } from "lucide-react";

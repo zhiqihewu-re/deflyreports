@@ -19,7 +19,7 @@ class DirectReviewTests(TestCase):
     def test_folder_association_and_ambiguity(self):
         files = [UploadFile(filename=x, file=BytesIO(b"fixture"))
                  for x in ("报告A.pdf", "报告B.pdf", "记录.pdf", "委托.pdf")]
-        with patch("backend.rectify.batch_preview", return_value=[]):
+        with patch("backend.upload_groups.batch_preview", return_value=[]):
             self.assertEqual(intake.batches(files, '["a","b","b","a"]'), [[0,3],[1,2]])
             self.assertEqual(files[0].file.tell(), 0)
             with self.assertRaises(HTTPException):

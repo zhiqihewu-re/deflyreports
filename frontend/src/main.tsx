@@ -3,7 +3,7 @@ import { Studio } from "./Studio";
 import { Issues } from "./Issues";
 import { Recovery, ownerKey } from "./Delivery";
 import "./defly.css";
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 
@@ -11,7 +11,7 @@ import { BatchUpload as NewJob } from "./BatchUpload";
 import { Account, Admin, isAdminRegistration, isInstitutionJoin, Login } from "./Account";
 
 import { Knowledge } from "./Knowledge";
-import { cache, api, useApp, money, date, elapsed, active } from "./api";
+import { cache, api, useApp } from "./api";
 import { TaskPage } from "./TaskPage";
 import { Options } from "./Options";
 import "./style.css";
@@ -210,25 +210,6 @@ function Rail({ prefs, page, space, route, start }) {
     </>
   );
 }
-export function Status({ state }) {
-  return (
-    <span
-      className={
-        "tag " +
-        (active({ state })
-          ? "blue"
-          : state === "失败" || state === "部分完成"
-            ? "amber"
-            : state === "已完成"
-              ? "green"
-              : "gray")
-      }
-    >
-      <i />
-      {state}
-    </span>
-  );
-}
 function App() {
   const [workspace, switchTo] = useState(
     sessionStorage.getItem("review-space") || "ordinary",
@@ -250,7 +231,7 @@ function App() {
     };
   }, []);
   const [page, id, selected] = route.split("/");
-  const { toast, go } = useApp();
+  const { toast } = useApp();
   const { data: prefs, error } = useQuery({
     queryKey: ["prefs"],
     queryFn: () => api("settings"),

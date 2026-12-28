@@ -207,7 +207,6 @@ export function TaskPage({ id, route, prefs, professional }) {
         <Detail
           id={id}
           prefs={prefs}
-          jobs={[]}
           initialIndex={-1}
           professional={professional}
         />
@@ -312,7 +311,7 @@ function ReadingView({fromIssues,store, j, report, selected, details, pdf, trace
         <div className="v-document"><ReportSheet report={report} /></div> :
         <p role="alert">交付版本已变化，请返回概览重新打开。</p>
     ) : details ? <ReviewDetails job={j} index={(selected?.section || Number(tab) || 1) - 1} selected={selected?.key} /> :
-      <Overview job={j} {...{prefs, review, issues, filters, patch}} />}
+      <Overview job={j} {...{review, issues, filters, patch}} />}
   </>;
 }
 
@@ -330,8 +329,8 @@ function BackToTop() {
   }}><ArrowUp size={18} /><span>顶部</span></button> : null;
 }
 
-function Overview({ job, prefs, review, issues, filters, patch }: {
-  job: PublicTask; prefs: any; review: string; issues: PublicTask["report"]["issues"];
+function Overview({ job, review, issues, filters, patch }: {
+  job: PublicTask; review: string; issues: PublicTask["report"]["issues"];
   filters: ReviewFilters; patch: (changes: ReviewFilters) => void;
 }) {
   const report = job.report;

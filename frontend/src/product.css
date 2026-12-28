@@ -207,28 +207,10 @@ select,
   color: var(--df-warning);
   font-weight: 600;
 }
-.df-intake
-  .df-intake-grid
-  :is(.df-prep, .df-confirm, .df-check-options, .rv-estimate, .judgment) {
-  background: var(--df-paper);
-  border-radius: 0;
-  box-shadow: none;
-}
-.df-intake .df-intake-grid .drop {
-  background: var(--df-bg);
-  color: var(--df-ink);
-  border: 1px dashed var(--df-muted);
-  border-radius: 6px;
-}
-.df-intake .df-intake-grid .drop:is(:hover, :focus-within) {
-  border-color: var(--df-accent);
-}
-.df-intake .df-intake-grid h3,
 .v-live .v-flow h2 {
   font-size: 16px;
   color: var(--df-ink);
 }
-.df-intake .df-intake-grid :is(.df-empty-info, .df-selection),
 .v-live .v-stage-result {
   color: var(--df-muted);
   font-size: var(--ui-note);

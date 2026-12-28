@@ -7,46 +7,6 @@ import re
 from math import prod
 
 
-def num(v):
-    s = str(v).strip().replace("−", "-")
-    if re.fullmatch(r"[+-]?\d{1,16}(?:\.\d{1,12})?", s):
-        return D(s)
-
-
-def judge(x, limit):
-    v = num(x)
-    if v is None:
-        return "非简单限值"
-    t = (
-        limit.replace(" ", "")
-        .replace("％", "%")
-        .replace("～", "~")
-        .replace("≧", "≥")
-        .replace("≦", "≤")
-    )
-    a = r"([+-]?\d+(?:\.\d+)?)"
-    m = re.fullmatch(r"(≥|≤|>=|<=|>|<|=)" + a + r"%?", t)
-    if m:
-        op, y = m[1], D(m[2])
-        ok = {
-            "≤": v <= y,
-            "<=": v <= y,
-            "≥": v >= y,
-            ">=": v >= y,
-            ">": v > y,
-            "<": v < y,
-            "=": v == y,
-        }[op]
-    elif m := re.fullmatch(a + r"([~±至-])" + a + r"%?", t):
-        lo, hi = D(m[1]), D(m[3])
-        if m[2] == "±":
-            lo, hi = lo - hi, lo + hi
-        ok = lo <= v <= hi
-    else:
-        return "非简单限值"
-    return "合格" if ok else "不合格"
-
-
 class Formula(BaseModel):
     operation: Literal[
         "平均",

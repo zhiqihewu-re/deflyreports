@@ -63,11 +63,6 @@ def identity(req: Request):
     return req.state.identity
 
 
-def require_admin(req: Request):
-    if identity(req)["role"] != "admin":
-        raise HTTPException(403, "仅管理员有此权限")
-
-
 app = FastAPI(
     title="Defly · 工业检测审查", lifespan=lifecycle, docs_url=None, redoc_url=None
 )

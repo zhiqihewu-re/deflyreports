@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 
-import { BookOpen, ArrowUpRight, Search, Database } from "lucide-react";
+import { ArrowUpRight, Search, Database } from "lucide-react";
 import { api, refresh, useApp, date } from "./api";
 import { Options } from "./Options";
 import "./knowledge.css";
@@ -281,29 +281,6 @@ function SearchDocs({
         </>
       )}
     </div>
-  );
-}
-export function Source({ code = "", keyword = "" }) {
-  const [visible, set] = useState(false);
-  return (
-    <>
-      <button
-        type="button"
-        className="soft"
-        onClick={(e) => {
-          e.stopPropagation();
-          set(!visible);
-        }}
-      >
-        <BookOpen size={14} />
-        {visible ? "收起原文" : "查阅原文"}
-      </button>
-      {visible && (
-        <div className="kn-source" onClick={(e) => e.stopPropagation()}>
-          <SearchDocs key={code + keyword} initial={keyword} code={code} auto />
-        </div>
-      )}
-    </>
   );
 }
 function Catalog({ admin, preview }) {

@@ -57,18 +57,6 @@
   top: 17px;
   right: 18px;
 }
-.rv-file {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 100px 116px 45px;
-  gap: 10px;
-  align-items: center;
-  font-size: 14px;
-}
-.rv-estimate {
-  border-radius: 12px;
-  padding: 16px;
-  background: #f4f8ff;
-}
 .rv-scroll {
   overflow: auto;
 }
@@ -159,15 +147,6 @@
   .rv-report summary {
     font-size: 10pt;
     color: black;
-  }
-}
-
-@media screen and (max-width: 560px) {
-  .rv-file {
-    grid-template-columns: 1fr 1fr 45px;
-  }
-  .rv-file span {
-    grid-column: 1/-1;
   }
 }
 

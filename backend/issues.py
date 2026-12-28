@@ -7,8 +7,7 @@ from sqlalchemy import Text, select, func, or_, delete, Index, case
 from sqlalchemy.orm import load_only, Session, Mapped, mapped_column as col
 from .store import Job, db, Base
 from .accounts import visible
-from .rectify import primary
-from .delivery import KINDS, legacy_index
+from .delivery import KINDS, legacy_index, partition_delivery
 from tempfile import SpooledTemporaryFile
 
 router = APIRouter(prefix="/api")
@@ -80,26 +79,10 @@ def rebuild(s, j):
         return
     s.execute(delete(Entry).where(Entry.job == j.id))
     version = j.result["professionalReview"]["version"]
-    rows = [projection(j.id, i, f, j.decisions, version) for i, f in primary(s, j)]
+    published, _ = partition_delivery(j.result)
+    rows = [projection(j.id, i, f, j.decisions, version) for i, f in enumerate(published)]
     if rows:
         s.execute(Entry.__table__.insert(), rows)
-
-
-def update(s, j, idx):
-    key = primary(s, j)[idx][1]["opinionId"]
-    entry = s.scalar(select(Entry).where(Entry.job == j.id, Entry.opinionId == key))
-    if not entry:
-        return
-    info = j.decisions[entry.opinionId]
-    for k in ("assignee", "responsible", "note", "response", "state"):
-        setattr(entry, k, info.get(k) or "")
-    entry.state = (
-        "已回复"
-        if entry.response and entry.state == "已转整改"
-        else "未处理"
-        if entry.state == "待复核"
-        else entry.state
-    )
 
 
 # Older projections used 其他 for missing labels. Normalize on read only.

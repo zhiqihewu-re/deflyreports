@@ -71,57 +71,6 @@ function limitations(roles: Set<string>) {
 
 // Only selected, readable pages in the current dossier. Grouping's file-level
 // role can be a filename fallback, so use the existing trusted page spans.
-export function previewScope(plan, files, generalOnly) {
-  const declared = new Map<string, Set<number>>();
-  const detected = new Map<string, Set<number>>();
-  const roles = new Set<string>();
-  let unknown = false;
-  for (const id of plan.pages) {
-    const [index, page] = id.split(".").map(Number);
-    const file = files[index - 1];
-    const span = file?.spans?.find((s) => s.first <= page && page <= s.last);
-    const role = file?.declared || span?.role;
-    if (!role || role === "待确认") {
-      unknown = true;
-      continue;
-    }
-    const counts = file.declared ? declared : detected;
-    if (!counts.has(role)) counts.set(role, new Set());
-    counts.get(role)!.add(index);
-    roles.add(role);
-  }
-  function list(counts: Map<string, Set<number>>, label: string) {
-    return counts.size
-      ? label +
-          Array.from(
-            counts,
-            ([r, ids]) => (names[r] || r) + " " + ids.size + " 份",
-          ).join("、") +
-          "。"
-      : "";
-  }
-  const lacking = absent(roles);
-  const can = generalOnly
-    ? "仅进行通用审查。"
-    : roles.has("报告") && roles.has("记录")
-      ? "可审查报告和记录并核对数据传递。"
-      : roles.has("报告")
-        ? "可审查报告本身。"
-        : roles.has("记录")
-          ? "可审查原始记录，无法审查报告数据和总结论。"
-          : "";
-  return (
-    list(declared, "已声明：") +
-    list(detected, "初步识别：") +
-    (lacking ? "未识别到" + lacking + "。" : "") +
-    (plan.unreadable?.length ? "部分页面未取得原图。" : "") +
-    (unknown
-      ? (generalOnly ? can : "") +
-        "有文件用途待确认，请核对文书类型。实际范围以审查识别结果为准。"
-      : can + limitations(roles) + (lacking ? "可补传或按现有资料继续。" : ""))
-  );
-}
-
 export function resultScope(a, restricted: boolean) {
   const notes = ["", "", "", "", ""];
   const missing = a.未取到页 || [];
