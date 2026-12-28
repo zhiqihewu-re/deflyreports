@@ -10,8 +10,8 @@ def packet(stage, data, labels, sizes, urls=None):
     allowed = {
         "通用": set(),
         "框架": set(),
-        "技术": {"审查资料", "记录试验参数", "方法规范", "_标准图"},
-        "核心": {"审查资料", "报告核心数据", "核算结果", "支撑资料", "用途未确定的关联资料", "关联说明", "判定资料", "_标准图"},
+        "技术": {"审查资料", "待核量", "补充任务", "记录试验参数", "方法规范", "_标准图"},
+        "核心": {"审查资料", "技术复算结果", "报告核心数据", "核算结果", "支撑资料", "用途未确定的关联资料", "关联说明", "判定资料", "_标准图"},
         "结论": {"报告总结论", "逐项审查", "已发现问题"},
         "分级": {"问题"},
     }
@@ -41,11 +41,14 @@ def packet(stage, data, labels, sizes, urls=None):
                 },
             )
         )
+    parameters = contract.parameters(stage)
+    if role == "技术" and data.get("补充任务"):
+        prompt, shape = contract.supplement_spec(data["补充任务"])
+        parameters["response_format"]["json_schema"]["schema"] = contract.schema(shape)
     model_data = [
         {"role": "system", "content": prompt},
         {"role": "user", "content": parts},
     ]
-    parameters = contract.parameters(stage)
     sizing = [part for part in parts if part["type"] == "text"]
     sizing.append(parameters["response_format"])
     tokens = studio.input_tokens(
@@ -174,7 +177,7 @@ def wall_seconds(rows, capacity):
     records = submit("技术", extraction)
     reports = submit("核心", records)
     ready = max(general, reports)
-    return max(submit("分级", ready), submit("结论", ready))
+    return max(submit("结论", reports), submit("分级", ready))
 
 
 def estimate(c, info, pages):

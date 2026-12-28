@@ -1,4 +1,4 @@
-"""Shared transport and settlement for V5.1. No retry or provider tool loops."""
+"""Shared transport and settlement for V5.1. Bounded general-review recovery before acceptance only."""
 
 import asyncio
 import time
@@ -168,7 +168,7 @@ class Client:
                 if isinstance(
                     exc, (TimeoutError, httpx.TimeoutException)
                 ) and state.get("sentAt"):
-                    message = f"{role}请求超时（时限 {state['timeout']} 秒），未自动重发。供应商用量未知，保留预留。"
+                    message = f"{role}请求超时（时限 {state['timeout']} 秒），未对用量未知的请求重发。供应商用量未知，保留预留。"
                     if role == "通用" and not self.c.runtime.get("generalOnly"):
                         message += "其余板块仍可能继续派发并产生费用。"
                     state.update(state="超时", reason=message)
@@ -199,6 +199,49 @@ class Client:
             finally:
                 state["endedAt"] = time.time()
                 state["elapsedSeconds"] = round(time.monotonic() - begin, 4)
+
+    async def _post(self, role, body, timeout, state, record, ticket):
+        # One reservation. Never replay a read/write timeout, partial answer
+        # or an error carrying usage. Both attempts share the original deadline.
+        for attempt in (1, 2):
+            state["attempts"] = attempt
+            try:
+                response = await self.http.post(
+                    chat_endpoint(self.c.url),
+                    headers={"Authorization": "Bearer " + self.c.key} if self.c.key else {},
+                    json=body, timeout=timeout, extensions=network_probe.extensions(),
+                )
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+                network_probe.finish(exc)
+                if role != "通用" or attempt == 2:
+                    raise
+                reason, delay = type(exc).__name__, 0.5
+            except BaseException as exc:
+                network_probe.finish(exc)
+                raise
+            else:
+                network_probe.finish()
+                if (role != "通用" or attempt == 2
+                        or response.status_code not in (429, 503)):
+                    return response
+                try:
+                    error = response.json()
+                except (ValueError, RecursionError):
+                    return response
+                if (not isinstance(error, dict) or not error.get("error")
+                        or error.get("choices") or error.get("usage")):
+                    return response
+                reason = f"HTTP {response.status_code}"
+                seconds = response.headers.get("Retry-After", "1").strip()
+                if not seconds.isdecimal() or len(seconds) > 3 or int(seconds) >= timeout:
+                    return response
+                delay = int(seconds)
+            state["retryReason"] = reason
+            record(role, "通用请求连接失败或服务暂拒，限一次重试", requestId=ticket,
+                   reason=reason, delay=delay)
+            await asyncio.sleep(delay)
+            if self.originals:
+                self.originals.check()
 
     async def _send(self, r, data, labels, batch, clip, gaps, waited=0):
         s = self.stages[r]
@@ -345,26 +388,12 @@ class Client:
         self.pending[ticket] = dict(need, role=r)
         start = time.monotonic()
         try:
-            # Observe a synchronous provider denial before another queued send.
-            try:
-                async with asyncio.timeout(timeout):
-                    resp = await self.http.post(
-                        chat_endpoint(self.c.url),
-                        headers={"Authorization": "Bearer " + self.c.key}
-                        if self.c.key
-                        else {},
-                        json=body,
-                        timeout=timeout,
-                        extensions=network_probe.extensions(),
-                    )
-            except BaseException as exc:
-                network_probe.finish(exc)
-                raise
-            network_probe.finish()
+            async with asyncio.timeout(timeout):
+                resp = await self._post(r, body, timeout, state, record, ticket)
             state["httpStatus"] = resp.status_code
-            if resp.status_code in (401, 402, 403, 429):
+            if resp.status_code in (401, 402, 403):
                 self.blocked_provider = (
-                    f"服务鉴权、余额或限流 HTTP {resp.status_code}，停止新增请求"
+                    f"服务鉴权或余额 HTTP {resp.status_code}，停止新增请求"
                 )
                 state.update(scope="服务")
             try:

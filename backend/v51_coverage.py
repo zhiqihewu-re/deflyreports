@@ -68,6 +68,7 @@ def execution(a, pages, estimate):
     for r in a["requestStates"]:
         requests[r["role"], r["batch"]].append(r)
     expected = {("通用", 1): selected}
+    supplements = {}
     if not only:
         expected["框架", 1] = selected
         plan = a["modelRouting"]
@@ -76,6 +77,11 @@ def execution(a, pages, estimate):
                 # A referenced page is an expected image in this request. It
                 # does not become a primary owner for dates or result sources.
                 expected[role, i] = set(row["pages"]).union(row.get("referencePages", []))
+        for tech in a.get("technicalGroups", []):
+            extra, owner = tech.get("补充批次"), tech.get("组")
+            if extra and ("技术", owner) in expected and ("技术", extra) not in expected:
+                expected["技术", extra] = expected["技术", owner]
+                supplements[extra] = owner
         for row in plan["notes"]:
             note(out, row["section"], "pending", row["source"] + " · " + row["reason"])
         for i in range(1, a["conclusionBatches"] + 1):
@@ -89,6 +95,8 @@ def execution(a, pages, estimate):
         group = (
             {"技术": "记录组", "核心": "报告组"}.get(role, role + "批次") + " " + str(i)
         )
+        if role == "技术" and i in supplements:
+            group = f"记录组 {supplements[i]} 补充批次 {i}"
         sent = {
             p
             for r in requests[role, i]

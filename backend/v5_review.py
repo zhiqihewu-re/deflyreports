@@ -314,7 +314,11 @@ async def review(result, client, save, write):
                     or (kind not in ("不规范", "其他") if issue else kind != "")):
                 errors.append("结论回执格式异常，保留原答")
         else:
-            shape = receipt_shape(role, answer)
+            if role == "技术" and data.get("补充任务"):
+                from .v5_contract import supplement_spec
+                _, shape = supplement_spec(data["补充任务"])
+            else:
+                shape = receipt_shape(role, answer)
             clean = project(answer, shape, errors)
         for msg in dict.fromkeys(errors):
             fault(n, role, msg, batch)
@@ -391,13 +395,45 @@ async def review(result, client, save, write):
         rec = audit["modelRouting"]["records"][i - 1]
         texts, images = await retrieve(3, i, query, "A")
         group.update(就绪=time.time(), 状态="审查中")
-        reply = await ask(
-            3,
-            "技术",
-            document_groups.packet(rec, dict(记录试验参数=params, 方法规范=texts, _标准图=images)),
-            document_groups.images(rec),
-            i,
-        )
+        payload = document_groups.packet(rec, dict(记录试验参数=params, 方法规范=texts, _标准图=images))
+        try:
+            targets = document_groups.technical_targets(i, rec, docs)
+        except Exception as exc:
+            propagate(exc)
+            fault(3, "技术", "待核量索引不可用，继续独立核算 " + type(exc).__name__, i)
+            targets = []
+        if targets:
+            payload["待核量"] = targets
+        images_sent = document_groups.images(rec)
+        reply = await ask(3, "技术", payload, images_sent, i)
+        # One optional follow-up per group. Only request missing output,
+        # never regenerate a populated table or discard the first receipt.
+        first = audit["sectionOutputs"].get(f"技术-{i}", {})
+        missing_rows = bool(first.get("原始填写") and first.get("核算结果") == [])
+        unfinished = {
+            f"Q{n}": issue for n, issue in enumerate(reply.get("问题", []), 1)
+            if not issue.get("问题描述", "").rstrip().endswith(("。", "！", "？", "!", "?", "."))
+        }
+        if (missing_rows or unfinished) and not any(
+            x.get("settlement") == "用量未知" for x in client.requests
+            if x["role"] == "技术" and x["batch"] == i
+        ):
+            extra = len(records) + i
+            group["补充批次"] = extra
+            task = dict(补核算表=missing_rows, 待补问题={k: dict(v) for k, v in unfinished.items()})
+            retry = await isolated(3, "技术", extra, ask(
+                3, "技术", dict(payload, 补充任务=task), images_sent, extra
+            ))
+            if retry and missing_rows:
+                reply = dict(reply, 核算结果=retry.get("核算结果", []))
+            for key, issue in unfinished.items():
+                text = (retry or {}).get("补充说明", {}).get(key, "")
+                if text.strip():
+                    issue["原答问题描述"] = issue.get("问题描述", "")
+                    issue["问题描述"] = text
+                    group.setdefault("原答补充", []).append(key)
+                else:
+                    fault(3, "技术", f"{key} 补充未取得，保留原答", i)
         for key in TECH_DIMENSIONS:
             group[key] = reply[key]["简要说明"]
             publish(3, reply[key].get("问题", []), pages, key, i)
@@ -440,7 +476,7 @@ async def review(result, client, save, write):
         reply = await ask(
             4,
             "核心",
-            document_groups.packet(d, dict(报告核心数据=report_data, **data, 判定资料=texts, _标准图=images)),
+            document_groups.packet(d, dict(报告核心数据=report_data, **document_groups.comparison_packet(data), 判定资料=texts, _标准图=images)),
             document_groups.images(d),
             i,
         )
@@ -525,6 +561,7 @@ async def review(result, client, save, write):
             for p in r.get("images", [])
             if p in labels
         }
+        frame = document_groups.page_addresses(frame, pages)
         grouped = frame if "记录审查组" in frame else None
         if grouped:
             frame, document_batches = document_groups.project_frame(grouped, pages)
@@ -626,32 +663,44 @@ async def review(result, client, save, write):
             fault(0, "分级", "分级编号缺失、重复、多余或类别无效")
 
     frame, records, batches, docs = {}, [], {}, []
-    pending = []
-    if only:
-        for row in sections[1:]:
-            row["state"] = "未选择"
-        await isolated(1, "通用", 1, general())
-    else:
-        await asyncio.gather(isolated(1, "通用", 1, general()), isolated(2, "框架", 1, pipeline()))
+
+    async def professional():
+        await isolated(2, "框架", 1, pipeline())
         client.trim_forecast("核心", 0)
         client.trim_forecast("结论", sum(bool(d["summary"]) for d in docs))
+        pending = []
         for group, d in enumerate(docs, 1):
             if not d["summary"]:
                 fault(5, "结论", "报告总结论提取未取得", group)
-            if d["summary"]:
-                batch = len(pending) + 1
-                pending.append(isolated(5, "结论", batch, conclusion(batch, d, d["summary"])))
+                continue
+            batch = len(pending) + 1
+            pending.append(isolated(5, "结论", batch, conclusion(batch, d, d["summary"])))
         audit["conclusionBatches"] = len(pending)
         if docs and not pending:
             fault(5, "结论", "无可派发的总结论数据")
-    # Capture only pre-conclusion cards before either concurrent task can publish.
-    prior = sorted(cards, key=lambda card: card["opinionId"])
-    audit["classificationRequested"] = bool(prior)
-    if prior:
-        pending.insert(0, classify(prior))
-    else:
-        client.trim_forecast("分级", 0)
-    await asyncio.gather(*pending)
+        return pending
+
+    async def grade_after_general(general_task):
+        await general_task
+        prior = sorted((c for c in cards if c["section"] != sections[4]["section"]),
+                       key=lambda card: card["opinionId"])
+        audit["classificationRequested"] = bool(prior)
+        if prior:
+            await classify(prior)
+        else:
+            client.trim_forecast("分级", 0)
+
+    general_task = asyncio.create_task(isolated(1, "通用", 1, general()))
+    try:
+        if only:
+            for row in sections[1:]:
+                row["state"] = "未选择"
+        pending = [] if only else await professional()
+        await asyncio.gather(grade_after_general(general_task), *pending)
+    finally:
+        if not general_task.done():
+            general_task.cancel()
+        await asyncio.gather(general_task, return_exceptions=True)
     if not only:
         finish(5, bool(audit["conclusions"]))
     client.trim_forecast("结论", 0)

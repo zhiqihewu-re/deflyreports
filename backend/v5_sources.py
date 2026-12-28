@@ -13,7 +13,7 @@ from pathlib import Path
 from bs4 import BeautifulSoup
 from sqlalchemy import func, select
 
-from . import standards
+from . import standards, source_links
 from .documents import grid
 from .library import ROOT_MD, Block, Doc
 from .store import Session, db
@@ -88,6 +88,16 @@ def citation_absence(value):
     if re.fullmatch(r"[/\\–—\-\s]+", value) or value in ("无", "不适用"):
         return "占位符，未列规范号"
     return ""
+
+
+def published_editions(prefix):
+    with Session(db) as session:
+        codes = session.scalars(select(Doc.code).where(
+            Doc.state == "已发布",
+            func.replace(func.upper(Doc.code), " ", "").like(prefix + "-%"),
+        ))
+        return [standards.norm(c) for c in codes if family(c) == prefix and
+                re.search(r"-\d{4}$", standards.norm(c))]
 
 
 def published(code):
@@ -400,11 +410,17 @@ def prepare(rows, selectors, lane, max_chars, items=(), fallback=()):
                 }
         # Keep explicit headings and full linked procedures before generic
         # headings. Search continues for other selectors within the budget.
-        mandatory[code] = set(important).union(focus, body_hits, context)
+        relevant = [i for i in dict.fromkeys([*body_hits, *context, *important])
+                    if not source_links.background(blocks[i])]
+        linked = source_links.linked_parts(blocks, relevant)
+        rounding = [i for i, b in enumerate(blocks) if source_links.rounding(b)]
+        mandatory[code] = set(linked).union(focus, rounding)
         orders[code] = list(
             dict.fromkeys(
                 [
                     *focus,
+                    *rounding,
+                    *linked,
                     *body_hits,
                     *context,
                     *important,
@@ -418,6 +434,8 @@ def prepare(rows, selectors, lane, max_chars, items=(), fallback=()):
                 ]
             )
         )
+        orders[code] = [i for i in orders[code] if i in mandatory[code]
+                        or not source_links.background(blocks[i])]
         sources[code] = blocks
         chosen[code] = {}
 
@@ -435,6 +453,7 @@ def prepare(rows, selectors, lane, max_chars, items=(), fallback=()):
                 return count
         return 0
 
+    supplemental = {}
     if sources:
         # Do not allow generic equipment/step headings from a weak companion
         # standard to fill a packet that has direct hits in another standard.
@@ -448,12 +467,33 @@ def prepare(rows, selectors, lane, max_chars, items=(), fallback=()):
                 keep.update(i for i, block in enumerate(sources[code])
                             if re.match(r"^\s*(?:\d+(?:\.\d+)*\s+)?范围$", block.get("条款", "")))
                 orders[code] = list(dict.fromkeys([i for i in orders[code] if i in keep] + sorted(keep)))
-        while True:
-            before = max_chars
-            for code in sources:
-                max_chars -= pick(code, max_chars, True)
-            if before == max_chars:
-                break
+        def fill_required(remaining):
+            while True:
+                before = remaining
+                for code in sources:
+                    remaining -= pick(code, remaining, True)
+                if before == remaining:
+                    return remaining
+
+        # Give primary method matches first access. Unused space for linked
+        # clauses immediately returns to the same pool.
+        linked_space = max_chars // 5 if lane == "A" and any(
+            item.get("_productSources") for item in items
+        ) else 0
+        max_chars = fill_required(max_chars - linked_space) + linked_space
+        if lane == "A":
+            for code, pieces, origin in source_links.supplements(
+                items, sources, chosen, published, published_editions, gaps
+            ):
+                size = sum(len(b["原文"]) for b in pieces.values())
+                if size > max_chars:
+                    gaps.append(code + " 补充条文容量不足")
+                    continue
+                max_chars -= size
+                chosen[code] = {i: dict(b) for i, b in pieces.items()}
+                orders[code] = []
+                supplemental[code] = origin
+        max_chars = fill_required(max_chars)
         for code in sources:
             if mandatory[code].difference(chosen[code]):
                 gaps.append(code + " 重点条文容量不足")
@@ -544,6 +584,8 @@ def prepare(rows, selectors, lane, max_chars, items=(), fallback=()):
                     if tables:
                         block["表格对齐"] = tables
             entry = dict(标准号=code, 原文片段=list(blocks.values()))
+            if code in supplemental:
+                entry["引用来源"] = supplemental[code]
             if lane == "B":
                 entry["引用来源"] = ["报告侧引用"]
             data.append(entry)
@@ -1036,6 +1078,17 @@ def search_items(items, lane, rows, pages, batches):
         lookup = {}
         if lane == "A":
             local_pages = set(item.get("所属页", pages)) & set(pages)
+            doc = item.get("文书ID")
+            if doc:
+                for row in rows:
+                    code = row.get("规范编号", "")
+                    if (row.get("批次") == "文书 " + doc and "判定" in row.get("用途", "")
+                            and not row.get("适用范围") and not row.get("适用对象原文")
+                            and local_pages.intersection(row.get("来源页", []))
+                            and standards.CODE.fullmatch(code) and family(code) != code):
+                        item.setdefault("_productSources", {})[standards.norm(code)] = [
+                            f"同文书 {doc} 判定依据 {row.get('引用ID', '')}，仅补充修约条文"
+                        ]
             for trial in item.get("试验项目", []):
                 # Explicit references include the common header on a different
                 # page in this record. Do not expand legacy free-text lookups.

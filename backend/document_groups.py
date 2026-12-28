@@ -1,5 +1,47 @@
 """Project explicit document references into the page-based review pipeline."""
 from collections import defaultdict
+import re
+
+
+_ADDRESS = re.compile(
+    r"(?:(?:page(?:\s*id)?|p|页(?:面)?(?:\s*id)?)\s*[:#-]?\s*)?"
+    r"0*([1-9][0-9]*)\s*[.。]\s*0*([1-9][0-9]*)", re.I
+)
+_PAGE_FIELDS = {"页ID", "来源页", "依据页", "所属页", "关联页"}
+
+
+_PAGE_CHARS = str.maketrans(
+    {**{n: n - 0xFEE0 for n in range(0xFF01, 0xFF5F)}, **dict.fromkeys("–—‑", "-")}
+)
+
+
+def page_addresses(frame, allowed):
+    """Resolve explicit file.page aliases only in the dispatch copy of stage ②."""
+    def parts(label):
+        match = _ADDRESS.fullmatch(label.translate(_PAGE_CHARS).strip())
+        return match.groups() if match else None
+
+    index = defaultdict(set)
+    for label in allowed:
+        key = parts(label)
+        if key:
+            index[key].add(label)
+
+    def visit(value, field=""):
+        if isinstance(value, list):
+            return [visit(item, field) for item in value]
+        if isinstance(value, dict):
+            # These are open dictionaries of transcribed values, not addresses.
+            if field in ("相关参数及条件", "其他重要信息"):
+                return value
+            return {k: visit(v, k) for k, v in value.items()}
+        if field in _PAGE_FIELDS and isinstance(value, str) and value not in allowed:
+            candidates = index.get(parts(value))
+            if candidates and len(candidates) == 1:
+                return next(iter(candidates))
+        return value
+
+    return visit(frame)
 
 
 def project_frame(raw, allowed):
@@ -71,6 +113,8 @@ def attach(raw, plan, reports, allowed):
     by_id = defaultdict(list)
     for doc in raw["文书身份"]:
         by_id[doc["文书ID"]].append(doc)
+    report_ids = {k for g in raw["报告审查组"] for k in g["主审文书"]}
+    report_pages = {p for d in reports for p in d["pages"]}
     for role, groups in (("记录", plan["records"]), ("报告", reports)):
         for dest in groups:
             primary, references, notes = [], [], []
@@ -81,6 +125,10 @@ def attach(raw, plan, reports, allowed):
                     primary.extend(by_id.get(key, []))
                 for item in group["参考文书"]:
                     for source in by_id.get(item["文书ID"], []):
+                        if role == "记录" and (item["文书ID"] in report_ids or any(
+                            loc["页ID"] in report_pages for loc in source["组成页"]
+                        )):
+                            continue
                         references.append(dict(item, 文书=source))
                 if group.get("组合说明"):
                     notes.append(group["组合说明"])
@@ -102,3 +150,48 @@ def packet(group, data):
 
 def images(group):
     return group["pages"] + group.get("referencePages", [])
+
+
+def technical_targets(batch, rec, reports):
+    """Project only measurement labels from explicit direct document links."""
+    targets = []
+    owners = {p.get("文书ID") for p in rec["params"] if p.get("文书ID")}
+    for report in reports:
+        for (group, use, _), route in report["routes"].items():
+            owner = route["relation"].get("来源文书ID")
+            if group != batch or use != "直接记录" or owner not in owners:
+                continue
+            for core in report["core"]:
+                for test in core.get("检测项目", []):
+                    labels = {}
+                    for key in ("项目名称", "子项名称", "单位"):
+                        value = test.get(key, "")
+                        # No free-text conditions, equations, numeric values or verdicts.
+                        if isinstance(value, str) and re.fullmatch(
+                            r"[A-Za-z\u4e00-\u9fffα-ωΑ-Ωμ°℃%‰/·²³_（）()、\- ]+", value
+                        ) and not re.search("合格|符合|判定|实测|结果为", value):
+                            labels[key] = value
+                    if labels.get("项目名称") or labels.get("子项名称"):
+                        target = dict(来源文书ID=owner, **labels)
+                        if target not in targets:
+                            targets.append(target)
+    return targets
+
+
+def comparison_packet(data):
+    """Keep all rows and addresses. Only the technical receipt owns intermediate work."""
+    def split(rows):
+        raw, final = [], []
+        for number, row in enumerate(rows, 1):
+            identity = {k: v for k, v in row.items()
+                        if k not in ("核算说明", "记录表原值", "复算结果")}
+            raw.append(dict(identity, 行号=number, 记录表原值=row.get("记录表原值", "")))
+            if row.get("复算结果"):
+                final.append(dict(identity, 行号=number, 复算结果=row["复算结果"]))
+        return dict(核算结果=raw, 技术复算结果=final)
+
+    result = dict(data, **split(data["核算结果"]))
+    for key in ("支撑资料", "用途未确定的关联资料"):
+        if key in data:
+            result[key] = [dict(item, **split(item["核算结果"])) for item in data[key]]
+    return result
