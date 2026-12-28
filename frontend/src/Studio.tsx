@@ -52,7 +52,7 @@ import "./Studio.css";
 import { useEffect } from "react";
 
 import { ChevronRight } from "lucide-react";
-const areas = ["审查流程", "本地工具", "模型与预算", "执行调试", "方案版本"];
+const areas = ["审查流程", "本地工具", "模型与用量", "执行调试", "方案版本"];
 const description = {
   通用: ["① 通用审查", "全卷授权原图，按文书和页次标记。"],
   规范: ["② 规范号审查", "本地识别引用，按试验日期查询版本链。"],
@@ -236,7 +236,6 @@ function Editor({ initial, settings: personal, platform, prefs }) {
       {platform && (
         <>
           <label><input type="checkbox" checked={c.generalOnly} onChange={(e) => update("generalOnly", e.target.checked)} /> 仅通用审查</label>
-          <Fields value={c.limits} change={(limits) => update("limits", limits)} />
         </>
       )}
     </section>
@@ -392,7 +391,7 @@ function Editor({ initial, settings: personal, platform, prefs }) {
             <>
               {service}
               <section className="panel padded stack">
-                <h3>每卷授权</h3>
+                <h3>审查模式</h3>
                 <label>
                   <input
                     type="checkbox"
@@ -401,11 +400,6 @@ function Editor({ initial, settings: personal, platform, prefs }) {
                   />
                   默认仅通用审查
                 </label>
-                <Fields value={c.limits} change={(x) => update("limits", x)} />
-                <small>
-                  整卷预算和收尾预留仅作提醒，实际费用可超出参考值。未结算请求仍保留预留。
-                </small>
-
                 <small>
                   按服务商声明配置容量和组合能力。图片仍需逐卷授权。未知或不支持的必要能力将阻止提交。
                 </small>
@@ -420,8 +414,8 @@ function Editor({ initial, settings: personal, platform, prefs }) {
                       <summary>{description[r][0]}</summary>
                       <div className="rv-fields">
                         {([
-                          ["contextWindow", "contextManual", "本地上下文上限", 128000],
-                          ["maxCompletion", "completionManual", "本地输出上限（含思考）", 16384],
+                          ["contextWindow", "contextManual", "上下文参考值", 128000],
+                          ["maxCompletion", "completionManual", "输出参考值（含思考）", 16384],
                         ] as const).map(([key, manual, title, fallback]) => {
                           const policy = view?.stages?.[r]?.stage?.capacityAdvisory;
                           const custom = stage[manual] || stage[key] !== fallback;
@@ -436,7 +430,7 @@ function Editor({ initial, settings: personal, platform, prefs }) {
                           </label>;
                         })}
                       </div>
-                      <small>手填值按整包估算限制派发，清空恢复默认。输出预留用于估算费用。</small>
+                      <small>参考值仅用于估算和提示。模型服务决定实际容量，应用仅单独配置思考额度。</small>
                       <Fields
                         names={{
                           ...(images
@@ -446,12 +440,6 @@ function Editor({ initial, settings: personal, platform, prefs }) {
                         value={stage}
                         change={patch}
                       />
-                      <label>
-                        API 输出上限 max_tokens（可选）
-                        <input type="number" min={1} step={1} value={stage.outputLimit ?? ""}
-                               placeholder="留空由供应商决定"
-                               onChange={(e) => patch({outputLimit: e.target.value === "" ? null : Number(e.target.value)})}/>
-                      </label>
                       {images && (
                         <label>
                           <input
@@ -792,7 +780,7 @@ function Versions({ c, set, versions, view, prefs, store }) {
   }
   const rename = {
     stages: "阶段参数",
-    limits: "整卷预算（仅提醒）",
+    limits: "历史参考值",
     model: "模型",
     profileName: "名称",
     generalOnly: "仅通用",

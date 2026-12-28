@@ -122,18 +122,6 @@ def execute(id):
             elapsed(j)
             from .v4_meter import select as select_meter
             select_meter(cfg, plan["estimate"])
-            advisory = plan["estimate"].get("budgetPolicy") == "advisory-v1"
-            limits = cfg.runtime["limits"]
-            for field, spent in (
-                ("tokens", j.tokens),
-                ("cost", j.money),
-                ("requests", len(plan["_journal"]["usage"]) + settled_count[0]),
-            ):
-                if not advisory and (
-                    spent + sum(x[field] for x in j.pending.values()) + need[field]
-                    > limits[field] + 1e-10
-                ):
-                    raise ValueError("整卷授权不足")
             ticket = uid()
             snapshot["requestId"] = ticket
             j.pending = {**j.pending, ticket: need}
@@ -149,7 +137,6 @@ def execute(id):
             )
             return ticket
 
-    settled_count = [0]
 
     def settle(ticket, receipt, raw, signature):
         with locked(id) as (s, j):
@@ -159,7 +146,6 @@ def execute(id):
             del active[ticket]
             if not model_usage.record(s, j, ticket, receipt):
                 return
-            settled_count[0] += 1
             elapsed(j)
             j.heartbeat = time.time()
             s.add(

@@ -1,3 +1,6 @@
+import os
+import hmac
+import hashlib
 """Company service credentials and registered routes to Defly organizations."""
 
 import re
@@ -35,6 +38,8 @@ class Tenant(Base):
     review: Mapped[bool] = col(default=False)
 
 
+# Reserved binding for a single company service account; invalid as an external tenant ID.
+COMPANY_ROUTE = "@company"
 HEADERS = ("tenantid", "x-tenant-id", "tenant-id", "tenant_id")
 TENANT_ID = r"[A-Za-z0-9_.-]{1,128}"
 
@@ -57,6 +62,12 @@ class Directory:
     @staticmethod
     def key(value):
         with Session(db) as s:
+            pinned = os.getenv("INTEGRATION_API_KEY", "").strip()
+            if pinned and hmac.compare_digest(value, hashlib.sha256(pinned.encode()).hexdigest()):
+                tenant_name = os.getenv("INTEGRATION_CLIENT_NAME", "").strip()
+                if tenant_name:
+                    return s.scalar(select(Client.id).where(Client.name == tenant_name, Client.enabled))
+                return None  # A static credential requires one explicit client binding.
             return s.scalar(select(Client.id).where(Client.key_hash == value, Client.enabled))
 
     @staticmethod
@@ -78,14 +89,21 @@ class Directory:
                 .where(Tenant.client == client, Client.enabled, Tenant.enabled, accounts.Org.enabled)
             )
             if external_id:
-                query = query.where(Tenant.external_id == external_id)
+                # Only an explicitly provisioned company route accepts arbitrary routing tags.
+                if external_id in (".","..") or not re.fullmatch(TENANT_ID, external_id):
+                    raise PermissionError("Invalid tenant routing tag")
+                query = query.where(Tenant.external_id.in_((external_id, COMPANY_ROUTE)))
             if binding:
                 query = query.where(Tenant.id == binding)
             rows = list(s.scalars(query.limit(2)))
             if len(rows) != 1:
                 raise PermissionError("请选择已授权租户")
             row = rows[0]
-            return dict(id=row.id, external=row.external_id, organization=row.organization, review=row.review)
+            external = external_id if row.external_id == COMPANY_ROUTE else row.external_id
+            scope = dict(id=row.id, external=external, organization=row.organization, review=row.review)
+            if row.external_id == COMPANY_ROUTE:
+                scope["company"] = s.get(Client, client).name
+            return scope
 
 
 router = APIRouter(prefix="/api/admin/integration")
@@ -106,7 +124,7 @@ class Binding(BaseModel):
     external_id: str = Field(pattern="^" + TENANT_ID + "$")
     organization: str = Field(min_length=1, max_length=90)
     enabled: bool = True
-    review: bool = False
+    review: bool = True
 
 
 class ClientState(BaseModel):
@@ -118,7 +136,7 @@ def clients(req: Request):
     operator(req)
     with Session(db) as s:
         return [dict(id=row.id, name=row.name, enabled=row.enabled, tenants=[
-            dict(external_id=item.external_id, organization=item.organization, enabled=item.enabled, review=item.review)
+            dict(binding_id=item.id, external_id=item.external_id, organization=item.organization, enabled=item.enabled, review=item.review)
             for item in s.scalars(select(Tenant).where(Tenant.client == row.id).order_by(Tenant.external_id))
         ]) for row in s.scalars(select(Client).order_by(Client.name))]
 
@@ -145,6 +163,8 @@ def bind(client: str, data: Binding, req: Request):
     with Session(db) as s, s.begin():
         if not s.get(Client, client, with_for_update=True) or not s.get(accounts.Org, data.organization, with_for_update=True):
             raise HTTPException(404, "应用或机构不存在")
+        if s.scalar(select(Tenant.id).where(Tenant.client == client, Tenant.external_id == COMPANY_ROUTE)):
+            raise HTTPException(409, "Company accounts use one institution; TenantId is supplied per task.")
         row = s.scalar(select(Tenant).where(Tenant.client == client, Tenant.external_id == data.external_id))
         if row and row.organization != data.organization:
             raise HTTPException(409, "既有租户归属不可重绑")

@@ -6,6 +6,8 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 
+from .statistics import counts
+
 PREFIX = "/api/integration"
 CATEGORIES = {
     "虚假": "虚假风险",
@@ -14,6 +16,7 @@ CATEGORIES = {
     "其他": "其他问题",
 }
 LABEL = {
+    "partial": "部分完成",
     "fail": "发现问题",
     "pass": "未发现确定性问题",
     "insufficient_evidence": "未产出有效结论",
@@ -104,7 +107,7 @@ def project(key, now, manifest, calls):
     )
     if not complete and not limitations:
         limitations.append("未取得完整审查范围的完成证据。")
-    status = "fail" if issues else "pass" if complete else "insufficient_evidence"
+    status = "partial" if partial else "fail" if issues else "pass" if complete else "insufficient_evidence"
     buckets = dict.fromkeys(CATEGORIES.values(), 0)
     rules, lines = [], []
     for i, row in enumerate(issues, 1):
@@ -209,6 +212,14 @@ def project(key, now, manifest, calls):
         for r in report["standards"]
         if r["cited"]
     ]
+    counters = counts(report)
+    ledger = report.get("ruleLedger")
+    ledger = ledger if isinstance(ledger, list) else []
+    for row in ledger:
+        if isinstance(row, dict) and row.get("status") in ("pass", "not_applicable"):
+            rules.append({k: str(row.get(k) or "") for k in
+                          ("display_name", "status", "status_label", "message")} | {"category": ""})
+
     return dict(
         **envelope_fields(key, now),
         overall_status=status,
@@ -224,13 +235,17 @@ def project(key, now, manifest, calls):
         detection_items=items,
         candidates=[],
         meta={
+            **counters,
+            "unavailableCounts": [key for key, value in counters.items() if value is None],
+            "countSource": "explicit_ledger" if all(v is not None for v in counters.values()) else "incomplete_evidence",
             "issueCount": len(lines),
-            "gapCount": len(pending),
+            "confirmedCount": len(issues),
+            "statusEntryCounts": {k: v for k, v in by_status.items() if k != "confirmed"},
+            "detectionSource": "report" if items else "",
+            "detectionSourceLabel": "报告原文" if items else "",
             "detectionItemCount": len(items),
-            "ruleLedgerRowCount": len(rules),
-            "undeterminedCount": len(pending),
         },
-        gap_count=len(pending),
+        gap_count=counters["gapCount"],
         three_section_source="new_chain",
         three_section_analysis=sections,
         narrative_analysis="",

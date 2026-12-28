@@ -17,7 +17,7 @@ $worktreeEnvironment = if ($currentBranch -eq 'main') { 'production' } else { 'd
 if ($Environment -and $Environment -ne $worktreeEnvironment) { throw 'Selected environment does not match this worktree.' }
 $Environment = $worktreeEnvironment
 $dataRoot = Join-Path $workspace "data/$Environment"
-$port = if ($Environment -eq 'production') { '18560' } else { '18561' }
+$port = if ($Environment -eq 'production') { '8001' } else { '8002' }
 $composeName = if ($Environment -eq 'production') { 'docker-compose.yml' } else { 'docker-compose.dev.yml' }
 $envName = if ($Environment -eq 'production') { '.env' } else { '.env.dev' }
 $localConfig = Join-Path $PSScriptRoot $envName
@@ -61,6 +61,8 @@ function Initialize-EnvironmentData {
 $compose = @('compose', '--project-name', "defly-$Environment", '--project-directory', $PSScriptRoot,
     '--env-file', $localConfig, '--file', (Join-Path $PSScriptRoot $composeName))
 
+$compose += @('--file', (Join-Path $PSScriptRoot 'compose.integration.yaml'))
+
 $previous = @{}
 foreach ($key in $overrides.Keys) {
     $previous[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
@@ -75,6 +77,15 @@ function Invoke-Compose {
 try {
     $config = Invoke-Compose config --format json | ConvertFrom-Json
     $api = $config.services.api
+    if ($Environment -eq 'production' -and $Action -eq 'Up') {
+        foreach ($name in 'INTEGRATION_API_KEY','JWT_SECRET','INTEGRATION_CLIENT_NAME','INTEGRATION_ENDPOINTS','INTEGRATION_ORG_ID') {
+            if ([string]::IsNullOrWhiteSpace($api.environment.$name)) { throw "Missing production setting: $name" }
+            if ($config.services.worker.environment.$name) { throw "API credential found on worker: $name" }
+        }
+        if ([Text.Encoding]::UTF8.GetByteCount($api.environment.JWT_SECRET.Trim()) -lt 16) {
+            throw 'Production JWT_SECRET must be at least 16 bytes.'
+        }
+    }
     $expectedRuntime = [IO.Path]::GetFullPath((Join-Path $dataRoot 'runtime'))
     foreach ($service in $api, $config.services.worker) {
         $mounts = @($service.volumes | Where-Object target -eq '/opt/hj/.runtime')

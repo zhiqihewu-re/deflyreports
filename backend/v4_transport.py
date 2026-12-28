@@ -8,7 +8,7 @@ from math import ceil
 import httpx
 
 from . import network_probe, studio, v4_meter
-from .agents import bailian, chat_endpoint, compact, validate_url
+from .agents import chat_endpoint, compact, validate_url
 from .page_image_cache import PageImages, SourceChanged
 from .v4_images import encode_image, render
 
@@ -41,7 +41,7 @@ async def run_review(result, cfg, plan, paths, save, write, reserve, settle, ori
 
 
 def forecast(c, s, ip, images, batch=1, count=0):
-    op = s["reasoning"] + (s.get("outputLimit") or s["output"])
+    op = s["reasoning"] + s["output"]
     return {
         "batch": batch,
         "pages": list(images),
@@ -202,7 +202,7 @@ class Client:
 
     async def _post(self, role, body, timeout, state, record, ticket):
         # One reservation. Never replay a read/write timeout, partial answer
-        # or an error carrying usage. Both attempts share the original deadline.
+        # or an error carrying usage. Each attempt uses the stage inactivity timeout.
         for attempt in (1, 2):
             state["attempts"] = attempt
             try:
@@ -301,30 +301,16 @@ class Client:
             x["role"] == r and x["batch"] == batch for x in self.used
         ):
             raise ValueError("已有回执，输入变化，禁止重发")
-        hard_limits, capacity_alerts = studio.capacity_check(s, need)
+        _, capacity_alerts = studio.capacity_check(s, need)
         if capacity_alerts:
             state["capacityAlerts"] = capacity_alerts
-        if hard_limits:
-            raise ValueError("超出模型容量，未派发")
         tail = total(list(self.tail.values()))
-        lim = self.c.runtime["limits"]
         demand = total([*self.used, *self.pending.values(), need, tail])
-        remaining = lim["seconds"] - (time.monotonic() - self.start) - tail["seconds"]
-        alerts = [
-            k for k in ("requests", "tokens", "cost") if demand[k] > lim[k] + 1e-10
-        ]
-        if remaining < need["seconds"]:
-            alerts.append("seconds")
         if self.plan["estimate"].get("measurementOnly") and not v4_meter.measuring(
             self.c
         ):
             raise ValueError("计量模拟器不可用")
-        advisory = self.plan["estimate"].get("budgetPolicy") == "advisory-v1"
-        if not advisory and alerts:
-            if alerts[0] == "seconds":
-                raise ValueError("授权时间不足以完成本次及收尾")
-            raise ValueError(f"{alerts[0]} 余额不足以完成本次及收尾")
-        timeout = s["timeout"] if advisory else min(remaining, s["timeout"])
+        timeout = s["timeout"]
         snapshot = {
             "role": r,
             "batch": batch,
@@ -334,7 +320,7 @@ class Client:
             "templateVersion": self.plan["engine"],
             "receiptContract": getattr(self, "receipt_contract", None),
             "remainingForecast": tail,
-            "budgetAlerts": alerts,
+            "budgetAlerts": [],
             "poolWaitSeconds": round(waited, 6),
             "forecastWithTail": demand,
             "system": body["messages"][0]["content"],
@@ -388,8 +374,8 @@ class Client:
         self.pending[ticket] = dict(need, role=r)
         start = time.monotonic()
         try:
-            async with asyncio.timeout(timeout):
-                resp = await self._post(r, body, timeout, state, record, ticket)
+            # HTTPX enforces inactivity on each read, including long responses.
+            resp = await self._post(r, body, timeout, state, record, ticket)
             state["httpStatus"] = resp.status_code
             if resp.status_code in (401, 402, 403):
                 self.blocked_provider = (
@@ -489,15 +475,17 @@ class Client:
                     "structured": not broken,
                     "finishReason": choice.get("finish_reason"),
                     "poolWaitSeconds": round(waited, 6),
-                    "budgetAlerts": alerts,
-                    "inputPrice": s["inputPrice"],
-                    "outputPrice": s["outputPrice"],
+                    "budgetAlerts": [],
+                    "inputPrice": s.get("inputPrice"),
+                    "outputPrice": s.get("outputPrice"),
                     "reasoningTokens": usage["completion_tokens_details"].get(
                         "reasoning_tokens"
                     )
                     if isinstance(usage.get("completion_tokens_details"), dict)
                     else None,
                 }
+                if receipt["cost"] <= 0:
+                    receipt["priceUnknown"] = True
                 thinking = receipt.get("reasoningTokens")
                 visible = (
                     o - thinking
@@ -512,31 +500,15 @@ class Client:
                     name
                     for name, flag in (
                         ("输出超预估", o > need["output"]),
-                        (
-                            "总输出超参考值"
-                            if "maxCompletion" in s.get("capacityAdvisory", ())
-                            else "总输出超本地配置",
-                            o > s["maxCompletion"],
-                        ),
-                        (
-                            "上下文用量超参考值"
-                            if "contextWindow" in s.get("capacityAdvisory", ())
-                            else "上下文用量与容量不符",
-                            i + o > s["contextWindow"],
-                        ),
+                        ("总输出超参考值", o > s["maxCompletion"]),
+                        ("上下文用量超参考值", i + o > s["contextWindow"]),
                     )
                     if flag
                 ]
-                hard = (
-                    1_000_000
-                    if body["model"] == "qwen3.8-flash" and bailian(self.c.url)
-                    else s["contextWindow"]
-                )
                 receipt["reusable"] = bool(
                     raw
                     and not broken
                     and choice.get("finish_reason") == "stop"
-                    and i + o <= hard
                 )
                 try:
                     self.settle(ticket, receipt, raw, signature)
@@ -546,10 +518,9 @@ class Client:
                     # A failed usage transaction must not consume the only
                     # copy of a returned answer. Do not retry or release funds.
                     state.update(state="回执保存异常", settlement="用量未知")
-                    self.blocked_provider = "回执保存异常，停止新增请求"
                     record(r, "结算异常，保留原始回执", requestId=ticket,
                            reviewResponse=raw, finishReason=choice.get("finish_reason"))
-                    return answer, True
+                    return answer, broken or choice.get("finish_reason") != "stop"
                 del self.pending[ticket]
                 self.used.append(receipt)
                 state.update(
@@ -560,8 +531,6 @@ class Client:
                     providerSeconds=receipt["seconds"],
                     alerts=receipt["usageAlerts"],
                 )
-                if i + o > hard:
-                    broken = True
             if ticket in self.pending and raw:
                 record(
                     r,

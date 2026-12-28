@@ -1,4 +1,5 @@
-"""Offline sources. External locations are fixture keys only."""
+from .delivery import Download, safe_name
+"""Prepare tenant-scoped uploads, configured remote sources and isolated fixtures."""
 
 from base64 import b64decode
 from hashlib import sha256
@@ -167,7 +168,7 @@ def prepare(folder, files, urls, fixtures, sandbox):
             if unquote(urlsplit(name).path).lower().endswith(".vue"):
                 skipped.append(
                     {
-                        "item": name,
+                        "item": safe_name(name) if source == "file_urls" else name,
                         "source": source,
                         "reason": "前端页面文件（.vue）不是报告内容，已剔除且不占用提交额度",
                     }
@@ -194,9 +195,12 @@ def prepare(folder, files, urls, fixtures, sandbox):
     review_bytes = 0
     for source, name, v in items:
         if source == "file_urls":
-            if not allowed(v, "files.invalid"):
+            if not isinstance(fixtures, Download) and not allowed(v, "files.invalid"):
                 raise ValueError("URL 无效: 隔离测试仅接受 files.invalid")
             name = unquote(urlsplit(v).path.split("/")[-1]) or "download"
+            if any(ch in name for ch in ("/", chr(92), chr(0))) or len(name)>240:
+                raise ValueError("下载文件名无效")
+
             if not sandbox:
                 if v not in fixtures:
                     continue
@@ -231,7 +235,7 @@ def prepare(folder, files, urls, fixtures, sandbox):
             if payload is None:
                 if source == "file_urls":
                     skipped.append(
-                        {"item": v, "source": source, "reason": "前端页面无可审查正文"}
+                        {"item": safe_name(v), "source": source, "reason": "前端页面无可审查正文"}
                     )
                     continue
                 raise ValueError("未取得报告正文")

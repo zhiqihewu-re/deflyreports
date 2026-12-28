@@ -1,0 +1,9 @@
+# API only. Credentials stay out of the worker, image and build context.
+services:
+  api:
+    environment:
+      INTEGRATION_API_KEY: "${INTEGRATION_API_KEY:-}"
+      JWT_SECRET: "${JWT_SECRET:-}"
+      INTEGRATION_CLIENT_NAME: "${INTEGRATION_CLIENT_NAME:-}"
+      INTEGRATION_ENDPOINTS: "${INTEGRATION_ENDPOINTS:-}"
+      INTEGRATION_ORG_ID: "${INTEGRATION_ORG_ID:-}"

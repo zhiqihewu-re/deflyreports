@@ -1,10 +1,12 @@
+import os
+from .delivery import Download, policy, seal
 """Isolated integration routes, with explicit user and storage injection."""
 
 import hashlib
 import hmac
 import json
 import re
-import sqlite3
+import psycopg2
 import time
 from datetime import date, timedelta
 from typing import Annotated
@@ -67,7 +69,7 @@ def create_lab(
                 return None
             req.state.integration_scope = scope["id"]
             return row
-        if not row and key in store.archive:
+        if not directory and not row and key in store.archive:
             # Already projected V4 responses supplied by the original issuer.
             old = store.archive[key]
             if (
@@ -155,11 +157,19 @@ def create_lab(
     ):
         user = access.require(req)
         try:
-            scope = directory.scope(user, registry.selector(req.headers, tenant_id or ())) if directory else None
-            external = scope["external"] if scope else (tenant_id or [""])[0]
+            external = registry.selector(req.headers, tenant_id or ())
+            if not external and callback_url:
+                suffix = re.search(r"/webhook/([a-zA-Z0-9_.-]{1,128})/?$", urlsplit(callback_url).path, re.IGNORECASE)
+                if suffix:
+                    external = suffix[1]
+            scope = directory.scope(user, external) if directory else None
+            if scope and not scope["review"] and not req.url.path.endswith("/sandbox/submit"):
+                raise PermissionError("请启用本机构的自动送审授权")
+            if scope:
+                external = scope["external"]
             if scope and callback_url:
                 match = re.search(r"/webhook/([^/]+)/?$", urlsplit(callback_url).path, re.IGNORECASE)
-                if match and unquote(match[1]) != external:
+                if match and match[1] != "{tenantId}" and unquote(match[1]) != external:
                     raise PermissionError
         except (PermissionError, ValueError):
             return error(403, 40300, "租户不匹配或未授权")
@@ -169,9 +179,12 @@ def create_lab(
         mock = req.url.path.endswith("/sandbox/submit")
         key = str(uuid4())
         folder = root / key
-        folder.mkdir()
         accepted = False
         urls = file_urls or []
+        profile = policy(external, user, tenant, company=scope.get("company")) if directory and fixtures is None else None
+        if profile is not None and callback_url and len(os.getenv("JWT_SECRET", "").strip().encode()) < 16:
+            return error(503, 50000, "回调签名未配置")
+        folder.mkdir(mode=0o700)
         try:
             callback, target, auth = (
                 ("", "", "")
@@ -185,21 +198,23 @@ def create_lab(
                     req.headers,
                     urls,
                     external if scope else tenant,
+                    profile=profile,
                 )
             )
-            sources, skipped = prepare(folder, files or [], urls, fixtures or {}, mock)
+            sources, skipped = prepare(folder, files or [], urls, Download(profile) if profile is not None else fixtures or {}, mock)
             info = {
                 "sources": sources,
                 "annotate_converted": annotate_converted,
                 "callback": callback,
                 "target": target,
                 "needs_token": bool(auth),
+                "tenant_id": external,
                 "report_source": report_source,
                 "description": description,
             }
             if scope:
                 info["scope"] = scope
-            queued = store.enqueue(key, user, tenant, info, mock)
+            queued = store.enqueue(key, user, tenant, info, mock, seal(secret, key, auth) if auth else None)
             accepted = True
         except PermissionError:
             return error(403, 40300, "租户不匹配")
@@ -209,14 +224,14 @@ def create_lab(
             return error(400, 40001, str(exc))
         except (RuntimeError, BadZipFile, KeyError):
             return error(400, 40001, "文件获取失败: 文件无法解析")
-        except (OSError, sqlite3.Error):
+        except (OSError, psycopg2.Error):
             return error(500, 50000, "文件保存或受理失败")
         finally:
             if not accepted:
                 for item in folder.iterdir():
                     item.unlink()
                 folder.rmdir()
-        if auth:
+        if auth and not directory:
             tokens[key] = auth
         data = {
             "task_id": key,
@@ -228,7 +243,7 @@ def create_lab(
         if mock:
             try:
                 store.publish(key, sandbox_manifest(key, stamp(), sources), [])
-            except (ValueError, RuntimeError, OSError, sqlite3.Error):
+            except (ValueError, RuntimeError, OSError, psycopg2.Error):
                 store.fail(key)
                 return error(503, 50000, "服务器暂时无法生成 PDF，请稍后重试")
             data.update(
@@ -312,6 +327,7 @@ def create_lab(
                 "标注 PDF 不存在或已过期" if ann else "详细报告不存在或已过期",
             )
         digest, body = rows[0]
+        body = bytes(body)
         if hashlib.sha256(body).hexdigest() != digest:
             return error(
                 503,
@@ -381,8 +397,9 @@ def create_lab(
             "SELECT * FROM calls WHERE owner=? AND day BETWEEN ? AND ?" + clause, *args, *scope_args
         )
         submitted = [r["code"] for r in rows if r["path"].endswith("/submit")]
+        date_expr = "input::json->>'created'" if store.pg else "json_extract(input,'$.created')"
         results = store.read(
-            """SELECT result FROM tasks WHERE owner=? AND substr(json_extract(input,'$.created'),1,10)
+            f"""SELECT result FROM tasks WHERE owner=? AND substr({date_expr},1,10)
                                BETWEEN ? AND ? AND status='completed' AND sandbox=0"""
             + (" AND tenant=?" if directory else ""),
             *args, *scope_args,

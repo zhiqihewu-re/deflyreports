@@ -258,17 +258,14 @@ def auto_capacity(d):
 
 def capacity_check(stage, need):
     """Classify each dimension independently. No change to usage or pricing."""
-    hard, alerts = [], []
+    alerts = []
     for key, metric, name in (
         ("contextWindow", "tokens", "上下文"),
         ("maxCompletion", "output", "输出（含思考）"),
     ):
-        if need[metric] > stage[key]:
-            if key in stage.get("capacityAdvisory", ()):
-                alerts.append(f"{name}估算超过参考值 {stage[key]}，由百炼校验")
-            else:
-                hard.append(name)
-    return hard, alerts
+        if stage.get(key) and need[metric] > stage[key]:
+            alerts.append(f"{name}估算超过参考值 {stage[key]}，由模型服务校验")
+    return [], alerts
 
 
 def compile_plan(c, opt):
@@ -282,7 +279,6 @@ def compile_plan(c, opt):
         )
     )
     stages = []
-    direct = auto_capacity(d)
     for role, stage in d.stages.items():
         row = dict(
             stage.model_dump(),
@@ -291,14 +287,7 @@ def compile_plan(c, opt):
             or (d.provider == "auto" and bailian(d.url)),
             engine="V5.1",
         )
-        row["capacityAdvisory"] = [
-            key
-            for key, manual in (
-                ("contextWindow", stage.contextManual),
-                ("maxCompletion", stage.completionManual),
-            )
-            if direct and not manual and row[key] == Stage.model_fields[key].default
-        ]
+        row["capacityAdvisory"] = ["contextWindow", "maxCompletion"]
         row.update(
             inputPrice=stage.inputPrice or d.inputPrice,
             outputPrice=stage.outputPrice or d.outputPrice,
@@ -320,6 +309,15 @@ def compile_plan(c, opt):
 
 
 def cost(c, i, o, stage=None):
+    try:
+        value = _price(c, i, o, stage)
+        return value if 0 <= value < float("inf") else 0.0
+    except (ArithmeticError, TypeError, ValueError, AttributeError):
+        # Usage remains available even when the contract price is unavailable.
+        return 0.0
+
+
+def _price(c, i, o, stage=None):
     stage = stage or {}
     price_in = Decimal(str(stage.get("inputPrice") or c.inputPrice))
     price_out = Decimal(str(stage.get("outputPrice") or c.outputPrice))

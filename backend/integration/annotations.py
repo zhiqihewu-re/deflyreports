@@ -35,28 +35,33 @@ def from_manifest(manifest):
         raw = card.get("original") or {}
         pos = raw.get("原件位置") or []
         positions = pos if isinstance(pos, list) else [pos]
-        refs = (
-            list(dict.fromkeys(positions))
-            if all(isinstance(x, str) for x in positions)
-            else []
-        )
         verified = card.get("refs")
-        if (
-            len(refs) != 1
-            or not re.fullmatch(r"[1-9]\d{0,3}\.[1-9]\d{0,3}", refs[0])
-            or refs[0] not in scope
-            or not isinstance(verified, (list, tuple))
-            or refs[0] not in verified
-        ):
-            anchors.append(Anchor(-1, 0, reason="unresolvable_document"))
-            continue
-        index, page = map(int, refs[0].split("."))
-        # The reported field is a weak anchor, never treat issue prose or the basis as a quotation.
+        # Intersect explicitly supplied page IDs with verified references and review scope.
+        # A displayed group range, a decimal in prose or a guessed page is never evidence.
+        hits = {}
+        for position in positions:
+            if not isinstance(position, str):
+                continue
+            matches = re.finditer(
+                r"(?:^|页(?:ID)?[ ：:]*)\s*([1-9]\d{0,3}\.[1-9]\d{0,3})(?![\d.])", position, re.I
+            )
+            for match in matches:
+                ref = match[1]
+                if isinstance(verified, (list, tuple)) and ref in verified and ref in scope:
+                    hits.setdefault(ref, []).append(position[match.end():])
+        targets = []
         field = raw.get("检测项目")
-        field = field.strip() if isinstance(field, str) else ""
-        anchors.append(
-            Anchor(index - 1, page, field if len(field) >= 2 else "", "weak_param")
-        )
+        for ref, fragments in hits.items():
+            index, page = map(int, ref.split("."))
+            quotes = re.findall("“([^”\n]{2,60})”", " ".join(fragments))
+            label = field.strip() if isinstance(field, str) else ""
+            if not label and len(quotes) == 1:
+                label = quotes[0].strip()
+            targets.append(Anchor(index - 1, page, label if 2 <= len(label) <= 96 else "", "weak_param"))
+        if not targets:
+            anchors.append(Anchor(-1, 0, reason="unresolvable_document"))
+        else:
+            anchors.append(targets[0] if len(targets) == 1 else targets)
     return anchors
 
 
@@ -267,18 +272,26 @@ def annotate(key, folder, sources, anchors, result, converted=False):
     for number, (anchor, rule) in enumerate(
         zip(anchors, result["rule_summary"], strict=True), 1
     ):
-        a = anchor if isinstance(anchor, Anchor) else Anchor(*anchor)
-        cmd = command(number, rule, a)
-        commands.append(cmd)
-        if (
-            not 0 <= a.index < len(sources)
-            or not 1 <= a.page <= sources[a.index]["pages"]
-        ):
-            cmd.update(reason="unresolvable_document", document_id="")
-        elif not sources[a.index]["original"] and not converted:
-            cmd.update(reason="unverified_quote")
-        else:
-            files[a.index].append((number, a, cmd))
+        group = []
+        targets = anchor if isinstance(anchor, list) and anchor and isinstance(anchor[0], Anchor) else [anchor]
+        for anchor in targets:
+            a = anchor if isinstance(anchor, Anchor) else Anchor(*anchor)
+            cmd = command(number, rule, a)
+            cmd["issue_number"] = number
+            if not group:
+                commands.append(cmd)
+            else:
+                group[0].setdefault("additional_locations", []).append(cmd)
+            group.append(cmd)
+            if (
+                not 0 <= a.index < len(sources)
+                or not 1 <= a.page <= sources[a.index]["pages"]
+            ):
+                cmd.update(reason="unresolvable_document", document_id="")
+            elif not sources[a.index]["original"] and not converted:
+                cmd.update(reason="unverified_quote")
+            else:
+                files[a.index].append((number, a, cmd))
     for index, items in sorted(files.items()):
         source = sources[index]
         raw = (folder / f"{index}.pdf").read_bytes()
@@ -293,9 +306,13 @@ def annotate(key, folder, sources, anchors, result, converted=False):
             for number, a, cmd in items:
                 page = doc[cmd["page_num"]]
                 locate(page, a, cmd, cache)
+                cmd["page_verified"] = True
+                cmd["source_page"] = page.number + 1
                 if cmd["location_status"] == "resolved":
                     groups[(page.number, tuple(cmd["bbox"]))].append((number, cmd))
                 else:
+                    # A source page can be verified even when the scan lacks a text layer.
+                    # No fabricated coordinates or numerical matches.
                     missing.append(cmd)
             occupied = {}
             for (n, box), group in groups.items():
@@ -303,6 +320,15 @@ def annotate(key, folder, sources, anchors, result, converted=False):
                 if n not in occupied:
                     occupied[n] = [pdf.Rect(b[:4]) for b in page.get_text("blocks")]
                 draw(page, pdf.Rect(box), group, occupied[n])
+            # Page notes carry the actual text without guessing a rectangle on scans.
+            notes = defaultdict(list)
+            for cmd in missing:
+                notes[cmd["page_num"]].append(cmd)
+            for page_num, entries in notes.items():
+                page = doc[page_num]
+                note = page.add_text_annot((8, 8), "\n\n".join(c["comment"] for c in entries))
+                note.set_info(title="审查意见（页级，待核实）")
+                note.update()
             appendix(doc, missing, source["original"])
             body = doc.tobytes(garbage=3, deflate=True)
             with pdf.open(stream=body, filetype="pdf") as check:
@@ -330,11 +356,19 @@ def annotate(key, folder, sources, anchors, result, converted=False):
                 "url": f"{PREFIX}/annotated-pdf/{key}?doc={index}",
             }
         )
+    locations = [v for cmd in commands for v in (cmd, *cmd.get("additional_locations", []))]
+    result.setdefault("meta", {})["annotationCounts"] = {
+        "issues": len(commands),
+        "references": len(locations),
+        "verifiedPages": sum(bool(v.get("page_verified")) for v in locations),
+        "resolved": sum(v["location_status"] == "resolved" for v in locations),
+        "pending": sum(v["location_status"] != "resolved" for v in locations),
+    }
     if assets:
         result["annotated_pdf_url"] = result["annotated_pdf_urls"][0]["url"]
     result["annotation_status"] = (
         "complete"
-        if all(c["location_status"] == "resolved" for c in commands)
+        if all(v["location_status"] == "resolved" for v in locations)
         else "partial"
     )
     return assets

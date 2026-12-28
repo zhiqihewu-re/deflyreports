@@ -47,13 +47,13 @@
     "detectionSource": "sandbox",
     "detectionSourceLabel": "沙箱模式（无真实检测数据）",
     "detectionItemCount": 2,
-    "ruleLedgerRowCount": 2,
+    "ruleLedgerRowCount": null,
     "issueCount": 0,
-    "gapCount": 0,
-    "undeterminedCount": 0,
-    "checkpointTotal": 0
+    "gapCount": null,
+    "undeterminedCount": null,
+    "checkpointTotal": null
   },
-  "gap_count": 0,
+  "gap_count": null,
   "three_section_source": "legacy",
   "candidates": [],
   "narrative_analysis": "",

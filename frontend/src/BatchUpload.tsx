@@ -76,7 +76,7 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
       preset: generalOnly ? "general" : "standard",
       limits: {
         ...(temp?.limits ?? c.limits),
-        cost: temp?.limits?.cost ?? c.limits?.cost ?? 1,
+        cost: 1,
       },
     };
   };
@@ -191,6 +191,7 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
     selected: File[];
     options: string;
     estimateId: string;
+    receipt?: { budgetPolicy: string; url: string; exceeds: string[]; estimateId: string };
     version: number;
     generation: string | undefined;
   } | null>(null);
@@ -253,11 +254,11 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
       generalOnly: d.generalOnly,
       autoSize: d.autoSize,
       preset: d.generalOnly ? "general" : "standard",
-      limits: { ...defaults().limits, cost: d.cost },
+      limits: { ...defaults().limits, cost: 1 },
     };
   }
-  const cost = options.limits.cost;
-  const invalidCost = !Number.isFinite(cost) || cost < 0;
+
+  const queuedStart = useRef(false);
   useEffect(() => {
     function reload() {
       displayDrafts(listDrafts(prefs));
@@ -282,7 +283,7 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
     };
   }, [draftId, owner, sending]);
   useEffect(() => {
-    if (!files.length || invalidCost) return;
+    if (!files.length) return;
     saveStatus(
       saveDraft(prefs, {
         id: draftId,
@@ -290,14 +291,13 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
         fileCount: files.length,
         generalOnly: options.generalOnly,
         autoSize: options.autoSize,
-        cost,
+        cost: 1,
       }),
     );
   }, [
     files.length,
     draftId,
     owner,
-    cost,
     options.generalOnly,
     options.autoSize,
   ]);
@@ -314,8 +314,7 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
     !!files.length &&
     !reading &&
     (groupFailed || files.every((f) => detected.has(f))) &&
-    options.scope?.length !== 0 &&
-    !invalidCost;
+    options.scope?.length !== 0;
   useEffect(() => {
     if (!canEstimate) return;
     previewTimer.current = window.setTimeout(() => run(false), 400);
@@ -325,8 +324,15 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
     !plan?.url ||
     !plan.estimateId ||
     !!plan.exceeds.length;
-  async function run(send) {
-    if (locked.current || !canEstimate || (send && blocked)) return;
+  async function run(send: boolean) {
+    if (locked.current) {
+      if (send && !sending) {
+        queuedStart.current = true;
+        sendStatus(true);
+      }
+      return;
+    }
+    if (!canEstimate || (send && plan && blocked)) return;
     window.clearTimeout(previewTimer.current);
     locked.current = true;
     wait(true);
@@ -334,10 +340,18 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
     fail("");
     const version = revision.current;
     try {
-      await submit(send, version);
+      const verified = send && plan ? snapshot.current?.receipt : await submit(false, version);
+      if (
+        (send || queuedStart.current) && version === revision.current &&
+        verified?.url && !verified.exceeds.length
+      ) {
+        queuedStart.current = false;
+        sendStatus(true);
+        await submit(true, version);
+      }
     } catch (e: any) {
-      if (send) {
-        show(null);
+      if (send || queuedStart.current) {
+        clearEstimate();
         if (
           [400, 401, 403, 409, 422].includes(e.status) &&
           pendingIntent(prefs)?.nonce === nonce.current
@@ -348,10 +362,12 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
     } finally {
       wait(false);
       sendStatus(false);
+      queuedStart.current = false;
       locked.current = false;
     }
   }
-  async function submit(send: boolean, version: number) {
+  async function submit(send: boolean, version: number): Promise<any> {
+    const receipt = snapshot.current?.receipt;
     const ids = files.map(key);
     const encoded = JSON.stringify({
       ...options,
@@ -380,7 +396,7 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
         (file, i) => bundle.all[i] !== file || bundle.ids[i] !== ids[i],
       ) ||
       bundle.options !== encoded ||
-      (send && bundle.estimateId !== plan.estimateId)
+      (send && bundle.estimateId !== receipt?.estimateId)
     ) {
       clearEstimate();
       throw Error("材料或审查范围已变化，请重新预估。");
@@ -390,7 +406,7 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
     f.set("options", bundle.options);
     if (send) {
       f.set("nonce", nonce.current);
-      f.set("budgetPolicy", plan.budgetPolicy);
+      f.set("budgetPolicy", receipt!.budgetPolicy);
       f.set("estimateId", bundle.estimateId);
       let intentSaved = false;
       try {
@@ -445,24 +461,21 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
         throw Error(
           "预估回执与本卷文件不一致，已停止提交。请核对文件后重新预估。",
         );
-      snapshot.current = { ...bundle, estimateId: p.estimateId };
+      snapshot.current = { ...bundle, estimateId: p.estimateId, receipt: p };
+      if (!p.url || p.exceeds.length) { show(p); return; }
       nonce.current = draftUUID().replaceAll("-", "");
       show(p);
       if (!options.scope) remember(p.groups ?? []);
+      return p;
     }
   }
+  const durationLabel = plan?.timeRange?.length === 2 &&
+    plan.timeRange.every((x) => Number.isFinite(x) && x > 0)
+    ? plan.timeRange.join(" – ") + " 秒" : "暂无法估算";
   const priced =
     plan?.costRange?.length === 2 &&
     plan.costRange.every((x) => Number.isFinite(x) && x >= 0) &&
     plan.costRange[1] > 0;
-  // The server alone decides which settled reviews are comparable. Never
-  // derive a spending recommendation from timing history or apply it to limits.
-  const prior = plan?.budgetSuggestion;
-  const showPrior =
-    !plan?.measurementOnly &&
-    Number.isSafeInteger(prior?.samples) && prior.samples > 0 &&
-    Number.isSafeInteger(prior.pages) && prior.pages > 0 &&
-    Number.isFinite(prior.amount) && prior.amount > 0;
   const empty = !professional && files.length === 0;
   const viewport = useRef<HTMLDivElement>(null);
   const submitButton = useRef<HTMLButtonElement>(null);
@@ -478,7 +491,7 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
     else target.focus({ preventScroll: true });
   }
   const displayCost = (v) =>
-    priced && Number.isFinite(v) ? money(v) : "价格待确认";
+    priced && Number.isFinite(v) ? money(v) : "暂无法估算";
   return (
     <>
       <button
@@ -506,7 +519,7 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
         role="region"
         aria-label="材料、预估与提交"
       >
-        <fieldset disabled={busy || reading} className="df-intake-grid"
+        <fieldset disabled={sending || reading} className="df-intake-grid"
           data-mode={professional ? "professional" : "ordinary"}
           data-empty={empty}>
           <div className="df-prep">
@@ -517,15 +530,14 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
               <details open={professional || undefined} className="df-drafts">
                 <summary>恢复草稿 · {drafts.length} 份，需重选文件</summary>
                 <p>
-                  刷新后请重新选择文件。仅保留审查模式和提醒设置，分卷、选页与授权需重新核对。
+                  刷新后请重新选择文件。仅保留审查模式，分卷、选页与授权需重新核对。
                 </p>
                 {drafts.map((d) => (
                   <div className="df-draft-row" key={d.id}>
                     <span>
                       {new Date(d.savedAt).toLocaleString()} · {d.fileCount} 份
                       <small>
-                        {d.generalOnly ? "仅通用" : "五板块"} · 提醒{" "}
-                        {money(d.cost)}
+                        {d.generalOnly ? "仅通用" : "五板块"}
                       </small>
                     </span>
                     <button
@@ -557,9 +569,9 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
             )}
             {files.length > 0 && (
               <small role="status">
-                {saved && !invalidCost
+                {saved
                   ? "设置已保存，关闭后需重选文件。"
-                  : "设置未保存，请检查费用提醒值或本机存储。"}
+                  : "设置未保存，请检查本机存储。"}
               </small>
             )}
             <div
@@ -720,7 +732,7 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
             {empty && error && <blockquote role="alert">{error}</blockquote>}
             <div className="df-check-options" hidden={empty}>
               <h3>
-                <span>2</span> {professional ? "范围与预算" : "审查范围"}
+                <span>2</span> 审查范围
               </h3>
               <div className="seg">
                 {Object.entries({
@@ -749,54 +761,6 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
                   ? "核对卷内文书、时间、空栏、标准引用、温湿度、显见错误及表列限值与结论矛盾等。仅执行①，不含专业复算，不能视作整卷审查。"
                   : "核对卷内文书、规范版本、试验条件与方法，由模型核算记录数据并审查报告结论。"}
               </small>}
-              {professional ? (
-                <details>
-                  <summary>
-                    本卷预算参考值 · {options.limits.requests} 次 ·{" "}
-                    {options.limits.tokens} Token · {options.limits.seconds} 秒 ·{" "}
-                    {money(options.limits.cost)}
-                  </summary>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={options.autoSize}
-                      onChange={(e) => change({ autoSize: e.target.checked })}
-                    />
-                    显示机构容量建议，仅作提醒
-                  </label>
-                  <Fields
-                    value={options.limits}
-                    change={(limits) => change({ limits })}
-                  />
-                </details>
-              ) : (
-                <details open={invalidCost || undefined}>
-                  <summary>高级设置 · 费用提醒 {invalidCost ? "请修正" : money(options.limits.cost)}</summary>
-                <label className="df-fee-alert">
-                  本卷费用提醒值（元，不封顶）
-                  <input
-                    type="number"
-                    step="any"
-                    min={0}
-                    value={options.limits.cost}
-                    onChange={(e) =>
-                      change({
-                        limits: {
-                          ...options.limits,
-                          cost:
-                            e.target.value === "" ? "" : Number(e.target.value),
-                        },
-                      })
-                    }
-                  />
-                </label>
-                </details>
-              )}
-              {invalidCost && (
-                <blockquote role="alert">
-                  请填写不小于 0 元的费用提醒值。
-                </blockquote>
-              )}
               {groups.length > 0 && (
                 <details>
                   <summary>
@@ -841,7 +805,7 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
           </div>
           <div className="df-confirm" hidden={empty}>
             <h3>
-              <span>3</span> {professional ? "预检与确认" : "开始审查"}
+              <span>3</span> 开始审查
             </h3>{" "}
             {!files.length && <p>添加文件后显示本卷范围、预计费用和耗时。</p>}
             {options.scope?.length === 0 && (
@@ -851,32 +815,12 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
             )}
             {busy && (
               <p role="status">
-                {sending ? "提交中，请勿关闭窗口…" : "正在本机预检…"}
+                {sending ? "提交中，请勿关闭窗口…" : "正在核对材料并估算…"}
               </p>
             )}
-            {(professional || error) && <button
-              disabled={!canEstimate}
-              className="soft df-reestimate"
-              onClick={() => run(false)}
-            >
-              {busy ? "处理中…" : plan ? "重新预估" : "本机预估"}
-            </button>}
             {plan && (
               <>
                 <div className="stack rv-estimate">
-                  {showPrior && (
-                    <p className="df-budget-history">
-                      本卷 {prior.pages} 页。同规模、同方案已结算 {prior.samples} 卷，
-                      按历史用量估算约需 {money(prior.amount)}。
-                      费用不封顶，以服务商账单为准。提醒值保持不变。
-                    </p>
-                  )}
-                  {priced && plan.costRange?.[1] > options.limits.cost && (
-                    <blockquote>
-                      预计最高费用超过 {money(options.limits.cost)}{" "}
-                      的提醒值。提醒不会限制实际费用。
-                    </blockquote>
-                  )}
                   {professional && <h3>
                     本次审查 · {plan.submissionFiles.length} 份文件 ·{" "}
                     {plan.pages.length} 页
@@ -889,12 +833,10 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
                     {options.scope?.length ? "所选范围内，" : ""}
                     {previewScope(plan, currentFiles, options.generalOnly)}
                   </p>}
-                  {!professional && priced && (
-                    <p>预计费用 <strong>{plan.costRange.map(money).join(" – ")}</strong> · 提醒值 {money(options.limits.cost)}</p>
-                  )}
+                  {!professional && <p>预计耗时 {durationLabel} · 预计费用 <strong>{priced ? plan.costRange.map(money).join(" – ") : "暂无法估算"}</strong></p>}
                   {!priced && (
                     <blockquote>
-                      请向服务商核实单价。费用待确认不代表免费。
+                      请向服务商核实单价。费用暂无法估算，按实际用量计费。
                     </blockquote>
                   )}
                   {professional && <div className="df-figures">
@@ -903,12 +845,12 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
                       <h2>
                         {priced
                           ? plan.costRange.map(money).join(" – ")
-                          : "价格待确认"}
+                          : "暂无法估算"}
                       </h2>
                     </div>
                     <div className="judgment">
                       <small>预计时间</small>
-                      <h2>{plan.timeRange.join(" – ")} 秒</h2>
+                      <h2>{durationLabel}</h2>
                     </div>
                     <div className="judgment">
                       <small>已选记录页</small>
@@ -936,7 +878,7 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
                     {!professional && (
                       <>
                         <p>{previewScope(plan, currentFiles, options.generalOnly)}</p>
-                        <p>预计耗时 {plan.timeRange.join(" – ")} 秒</p>
+                        <p>预计耗时 {durationLabel}</p>
                         <p>预计用量 {plan.tokens} Token</p>
                         <CapacityNotice plan={plan} />
                       </>
@@ -947,14 +889,6 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
                       {Object.keys(plan.durations || {}).length
                         ? "采用同模型历史阶段耗时，不足部分按容量估计"
                         : "暂无同模型历史，按容量估计"}
-                    </p>
-                    <p>
-                      {plan.measurementOnly
-                        ? "隔离模拟参考值"
-                        : "整卷参考值（仅提醒）"}
-                      　{options.limits.requests} 次 · {options.limits.tokens}{" "}
-                      Token · {options.limits.seconds} 秒 ·{" "}
-                      {money(options.limits.cost)}
                     </p>
                     {plan.stages?.some(
                       (s) => s.parameters || s.capabilitySource,
@@ -988,7 +922,7 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
                         ? "仅通用审查。"
                         : "同一试验的多份记录可合并审查，参考资料可供多组使用。"}
                       {plan.assumptions ||
-                        "有正式问题时另行分级一次，已计入预估。预算仅作提醒。"}
+                        "有正式问题时另行分级一次，已计入预估。按实际用量计费。"}
                     </small>
                     {professional && (
                       <>
@@ -1004,8 +938,8 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
                                 {[
                                   "阶段",
                                   "模型",
-                                  "本地上下文上限",
-                                  "本地输出上限",
+                                  "上下文参考值",
+                                  "输出参考值",
                                   "API max_tokens",
                                   "思考额度",
                                   "单次输出预留（含思考）",
@@ -1023,13 +957,11 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
                                 <tr key={i}>
                                   <td>{s.role}</td>
                                   <td>{s.model}</td>
-                                  <td>{s.capacityAdvisory?.includes("contextWindow") ? "百炼校验" : s.contextWindow ?? "—"}</td>
-                                  <td>{s.capacityAdvisory?.includes("maxCompletion") ? "百炼校验" : s.maxCompletion ?? "—"}</td>
+                                  <td>{s.contextWindow ?? "—"}</td>
+                                  <td>{s.maxCompletion ?? "—"}</td>
                                   <td>{s.parameters?.max_tokens ?? "未发送"}</td>
                                   <td>
-                                    {s.reasoning ||
-                                      s.parameters?.thinking_budget ||
-                                      "关闭"}
+                                    {s.parameters?.thinking_budget ?? (s.parameters?.enable_thinking ? "服务商控制" : "关闭")}
                                   </td>
                                   <td>{s.output ?? "—"}</td>
                                   <td>{s.requests}</td>
@@ -1061,7 +993,7 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
                     )}
                     <details>
                       <summary>可提供的原图 · {plan.pages.length} 页</summary>
-                      <p>以下为授权上限。技术和核心按框架实际分组取页，声明用途不限制分组。</p>
+                      <p>以下为预计范围。技术和核心按框架实际分组取页，声明用途不限制分组。</p>
                       {plan.imageScopes &&
                         Object.entries(plan.imageScopes).map(([k, v]: any) => (
                           <p key={k}>
@@ -1131,16 +1063,11 @@ function Intake({ files, setFiles, c, close, prefs, professional }) {
                     ? "模拟预估，仅供隔离验证。"
                     : "提交后向审查模型发送所选原图，按实际用量计费。"}
                 </small>
-                <button
-                  className="primary"
-                  ref={submitButton}
-                  disabled={blocked}
-                  onClick={() => run(true)}
-                >
-                  {sending ? "提交中…" : professional ? "确认提交" : "开始审查"}
-                </button>
               </>
             )}
+            {files.length > 0 && <button type="button" className="primary" ref={submitButton}
+              disabled={!canEstimate || sending || !!(plan && blocked)}
+              onClick={() => run(true)}>{sending ? "提交中…" : "开始审查"}</button>}
             {!empty && error && <blockquote role="alert">{error}</blockquote>}
           </div>
         </fieldset>

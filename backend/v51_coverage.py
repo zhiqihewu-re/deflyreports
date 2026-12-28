@@ -168,7 +168,11 @@ def execution(a, pages, estimate):
             s["state"] = "部分完成" if s["reviewed"] else "未完成"
         elif s["reviewed"]:
             s["state"] = "已完成"
-    out["execution"] = "部分完成" if failures else "已完成"
+    if not completed:
+        out["execution"] = "失败"
+        note(out, 1, "pending", "未取得有效审查结果，请查看首次派发记录及错误原因。")
+    else:
+        out["execution"] = "部分完成" if failures else "已完成"
     return out
 
 
@@ -264,14 +268,6 @@ def deliver(result, estimate):
         # Independent of base/build/seal. No retry, no reading or writing outside
         # the result. Keep verified execution details even on serialization failure.
         if out is None:
-            requests = a.get("requestStates")
-            failed = a.get("classificationFallback") or (
-                isinstance(requests, list)
-                and any(
-                    isinstance(r, dict) and r.get("state") not in ("已返回", "复用回执")
-                    for r in requests
-                )
-            )
             original = a.get("sections")
             sections = []
             for i, title in enumerate(SECTIONS):
@@ -294,7 +290,7 @@ def deliver(result, estimate):
             out = {
                 "schema": 2,
                 "sections": sections,
-                "execution": "部分完成" if failed else "已完成",
+                "execution": "部分完成" if a.get("completed") else "失败",
                 "pending": [],
                 "items": [],
                 "warnings": [],

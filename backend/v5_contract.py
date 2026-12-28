@@ -274,8 +274,6 @@ def parameters(stage):
             "json_schema": {"name": "report_review", "strict": True, "schema": shape},
         },
     }
-    if stage.get("outputLimit") is not None:
-        result["max_tokens"] = stage["outputLimit"]
     if stage.get("supportsThinking"):
         result["enable_thinking"] = stage["thinking"]
         if stage["thinking"] and stage["model"] != TEXT_MODEL:

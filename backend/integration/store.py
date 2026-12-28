@@ -17,14 +17,7 @@ def stamp():
     return datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="seconds")
 
 
-class Store:
-    def __init__(self, root, archive=None):
-        self.archive = archive or {}
-        self.root = root
-        root.mkdir(parents=True, exist_ok=True)
-        self.path = root / "integration-lab.sqlite"
-        with self.tx() as c:
-            c.executescript("""
+SCHEMA = """
             CREATE TABLE IF NOT EXISTS tasks(
               id TEXT PRIMARY KEY, owner TEXT, tenant TEXT, sandbox INTEGER,
               internal TEXT UNIQUE, status TEXT, stage TEXT, updated TEXT, input TEXT,
@@ -32,20 +25,100 @@ class Store:
             CREATE TABLE IF NOT EXISTS events(id TEXT, seq INTEGER, body TEXT, PRIMARY KEY(id,seq));
             CREATE TABLE IF NOT EXISTS assets(id TEXT, name TEXT, digest TEXT, body BLOB, PRIMARY KEY(id,name));
             CREATE TABLE IF NOT EXISTS keys(owner TEXT PRIMARY KEY, digest TEXT UNIQUE);
-            CREATE TABLE IF NOT EXISTS calls(owner TEXT, day TEXT, path TEXT, code INTEGER, ms REAL, at REAL);
-            CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY, body BLOB, attempt INTEGER, due REAL);
+            CREATE TABLE IF NOT EXISTS calls(owner TEXT, day TEXT, path TEXT, code INTEGER, ms DOUBLE PRECISION, at DOUBLE PRECISION, scope TEXT);
+            CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY, body BLOB, attempt INTEGER, due DOUBLE PRECISION);
             CREATE TABLE IF NOT EXISTS holds(id TEXT PRIMARY KEY, reason TEXT, created TEXT);
-            """)
-            c.execute("BEGIN IMMEDIATE")
-            if "scope" not in {row["name"] for row in c.execute("PRAGMA table_info(calls)")}:
-                c.execute("ALTER TABLE calls ADD COLUMN scope TEXT")
+
+CREATE INDEX IF NOT EXISTS task_queue_idx ON tasks(status,updated);
+CREATE INDEX IF NOT EXISTS calls_tenant_idx ON calls(owner,scope,day);
+CREATE INDEX IF NOT EXISTS callbacks_due_idx ON outbox(due);
+CREATE TABLE IF NOT EXISTS callback_auth(id TEXT PRIMARY KEY, ciphertext TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS audit_lines(id TEXT, marker TEXT, PRIMARY KEY(id,marker));
+"""
+
+
+class QueueSQL:
+    """Shared parameterized queue statements. Return addressable immutable row data."""
+    def __init__(self, cursor):
+        self.cursor = cursor
+
+    def execute(self, sql, params=()):
+        sql = sql.replace(" BLOB", " BYTEA").replace("?", "%s")
+        self.cursor.execute(sql, tuple(params))
+        return self
+
+    def fetchone(self):
+        return self.cursor.fetchone()
+
+    def fetchall(self):
+        return self.cursor.fetchall()
+
+    def __iter__(self):
+        return iter(self.cursor)
+
+    @property
+    def rowcount(self):
+        return self.cursor.rowcount
+
+
+def duration(row):
+    try:
+        return round(max(0, time.time() - datetime.fromisoformat(row["updated"]).timestamp()), 3)
+    except (TypeError, ValueError):
+        return 0
+
+
+class ReportExportError(RuntimeError):
+    """Safe failure category for the company event stream."""
+
+
+class Store:
+    def __init__(self, root, archive=None, *, engine=None):
+        self.archive = archive or {}
+        self.root = root
+        root.mkdir(parents=True, exist_ok=True)
+        if engine is None:
+            from ..store import db as engine
+        db = self.engine = engine
+        self.pg = db.dialect.name == "postgresql"
+        if not self.pg and db.dialect.name != "sqlite":
+            raise RuntimeError("Unsupported integration database")
+        if not self.pg:
+            # Private test stores only. Never open the old on-disk queue.
+            self.memory = sqlite3.connect(":memory:", check_same_thread=False)
+            self.memory.row_factory = sqlite3.Row
+            from threading import RLock
+            self.guard = RLock()
+        with self.tx() as c:
+            for statement in SCHEMA.split(";"):
+                if statement.strip():
+                    c.execute(statement)
+        self._ready = True
 
     @contextmanager
     def tx(self, write=True):
-        with closing(sqlite3.connect(self.path, timeout=10)) as c, c:
-            c.row_factory = sqlite3.Row
-            c.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            yield c
+        if not self.pg:
+            with self.guard, self.memory:
+                self.memory.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+                yield self.memory
+            return
+        from psycopg2.extras import DictCursor
+        from contextlib import closing
+        with closing(self.engine.raw_connection()) as raw:
+            with raw.cursor(cursor_factory=DictCursor) as cursor:
+                try:
+                    if write:
+                        cursor.execute("SELECT pg_advisory_xact_lock(53411067)")
+                        if not getattr(self, "_ready", False):
+                            cursor.execute("SELECT to_regnamespace('company_review')")
+                            if cursor.fetchone()[0] is None:
+                                cursor.execute("CREATE SCHEMA company_review")
+                    cursor.execute("SET LOCAL search_path TO company_review, pg_catalog")
+                    yield QueueSQL(cursor)
+                    raw.commit()
+                except BaseException:
+                    raw.rollback()
+                    raise
 
     def read(self, sql, *args):
         with self.tx(False) as c:
@@ -55,7 +128,7 @@ class Store:
         rows = self.read("SELECT * FROM tasks WHERE id=?", key)
         return dict(rows[0]) if rows else None
 
-    def enqueue(self, key, user, tenant, info, mock):
+    def enqueue(self, key, user, tenant, info, mock, credential=None):
         with self.tx() as c:
             queued = c.execute(
                 "SELECT count(*) FROM tasks WHERE status='submitted'"
@@ -78,7 +151,7 @@ class Store:
                     key,
                     user,
                     tenant,
-                    mock,
+                    int(mock),
                     None,
                     "submitted",
                     "",
@@ -86,7 +159,10 @@ class Store:
                     json.dumps(info),
                 ),
             )
+            if credential:
+                c.execute("INSERT INTO callback_auth VALUES (?,?)", (key, credential))
             self.emit(c, key, "status", "", {"status": "submitted"})
+            self.emit(c, key, "line", "", {"text": "任务已入队，等待审查", "level": "info"})
         return 0 if mock else queued + 1
 
     @staticmethod
@@ -103,6 +179,18 @@ class Store:
         }
         c.execute("INSERT INTO events VALUES(?,?,?)", (key, seq, json.dumps(body)))
 
+    def public_log(self, key, marker, text):
+        with self.tx() as c:
+            row = c.execute("SELECT stage,status FROM tasks WHERE id=?", (key,)).fetchone()
+            if not row or row["status"] in END:
+                return
+            changed = c.execute(
+                "INSERT INTO audit_lines VALUES(?,?) ON CONFLICT DO NOTHING",
+                (key, marker),
+            )
+            if changed.rowcount:
+                self.emit(c, key, "line", row["stage"], {"text": text, "level": "info"})
+
     def advance(self, key, stage, internal):
         with self.tx() as c:
             row = c.execute("SELECT * FROM tasks WHERE id=?", (key,)).fetchone()
@@ -116,8 +204,11 @@ class Store:
                 (internal, stage, status, stamp(), key),
             )
             if row["stage"]:
-                self.emit(c, key, "stage_done", row["stage"], {"stage": row["stage"]})
+                self.emit(c, key, "stage_done", row["stage"], {"stage": row["stage"], "duration_s": duration(row)})
+                self.emit(c, key, "line", row["stage"], {"level": "done", "text": "当前阶段完成"})
             self.emit(c, key, "status", stage, {"status": status})
+            label = {'parse': '材料接收', 'understand': '文书识别', 'audit': '专业核查', 'explain': '汇总结果'}.get(stage, stage)
+            self.emit(c, key, "line", stage, {"text": label + "阶段开始", "level": "info"})
             self.emit(
                 c, key, "stage_progress", stage, {"stage": stage, "progress": 0.0}
             )
@@ -134,26 +225,36 @@ class Store:
         result = (
             sandbox(key, now) if row["sandbox"] else project(key, now, manifest, calls)
         )
-        assets = render(manifest)
+        if not row["sandbox"]:
+            self.public_log(key, "delivery/review", f"主审结果已保存，正式意见 {len(manifest['report']['issues'])} 条，开始生成详细报告")
+        try:
+            assets = render(manifest)
+        except (ValueError, RuntimeError, OSError) as exc:
+            raise ReportExportError("详细报告导出失败") from exc
         info = json.loads(row["input"])
         if not row["sandbox"]:
-            assets.update(
-                annotate(
-                    key,
-                    self.root / key,
-                    info["sources"],
-                    anchors or from_manifest(manifest),
-                    result,
-                    converted=info.get("annotate_converted", False),
+            self.public_log(key, "delivery/report", "详细报告已生成并校验")
+            try:
+                assets.update(
+                    annotate(
+                        key,
+                        self.root / key,
+                        info["sources"],
+                        anchors or from_manifest(manifest),
+                        result,
+                        converted=info.get("annotate_converted", False),
+                    )
                 )
-            )
+            except (ValueError, RuntimeError, OSError) as exc:
+                raise ReportExportError("标注 PDF 导出失败") from exc
+            self.public_log(key, "delivery/attachments", f"标注文件 {len(result['annotated_pdf_urls'])} 份")
         self.finish(key, "completed", "", result, assets, manifest["version"], now)
 
-    def fail(self, key, timeout=False):
+    def fail(self, key, timeout=False, *, reason="审查执行失败"):
         self.finish(
             key,
             "timeout" if timeout else "failed",
-            "任务执行超时" if timeout else "审查执行失败",
+            "任务执行超时" if timeout else reason,
             None,
             {},
             "",
@@ -183,8 +284,10 @@ class Store:
                 else {"error": message}
             )
             if result and row["stage"]:
-                self.emit(c, key, "stage_done", row["stage"], {"stage": row["stage"]})
-            self.emit(c, key, "final", row["stage"], data)
+                self.emit(c, key, "stage_done", row["stage"], {"stage": row["stage"], "duration_s": duration(row)})
+                self.emit(c, key, "line", row["stage"], {"level": "done", "text": "当前阶段完成"})
+            self.emit(c, key, "line", row["stage"], {"level": "done" if result else "error", "text": "审查结果已生成" if result else message})
+            self.emit(c, key, "final" if result else "status", row["stage"], data if result else dict(status=status, msg=message))
             if json.loads(row["input"]).get("callback"):
                 data["result_url"] = f"{PREFIX}/result/{key}"
                 body = {

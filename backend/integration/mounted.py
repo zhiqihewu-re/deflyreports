@@ -1,3 +1,5 @@
+import os
+from .delivery import sender
 """Tenant-bound company intake through the existing review queue."""
 
 import asyncio
@@ -6,7 +8,7 @@ import hashlib
 import json
 import secrets
 import socket
-import sqlite3
+import psycopg2
 import struct
 import time
 from pathlib import Path
@@ -21,7 +23,6 @@ from .callbacks import drain
 from .registry import Directory
 from .router import create_lab
 
-NOTICE = "报告已入库，尚未执行审查。本回执不能作为审查结论。"
 
 
 def clients():
@@ -54,8 +55,7 @@ def accept(queue, row, info, scope):
             check(existing)
             return ident
         cfg, version, model_source = store.effective_model(session, who["tenant"])
-    review = info["scope"]["review"]
-    if review and (not scope["review"] or not cfg.url or not cfg.model):
+    if not scope["review"] or not cfg.url or not cfg.model:
         raise PermissionError("集成审查授权或机构模型不可用")
     verify_sources(queue, key, info)
     opt = studio.Options(limits=studio.stored(cfg).limits)
@@ -70,32 +70,20 @@ def accept(queue, row, info, scope):
         item = stack.enter_context(intake.uploaded(files, opt))
         if item["hashes"] != hashes or not item["pages"]:
             raise ValueError("原件版本不一致")
-        if review:
-            cfg = studio.compile_plan(cfg, opt)
-            cfg.runtime["modelVersion"] = version
-            cfg.runtime["modelSource"] = model_source
-            main.require_mock_plan(cfg)
-            opt.generalOnly = cfg.runtime["generalOnly"]
-            estimate = intake.preview(cfg, opt, item, who)
-            if estimate["exceeds"] or any(estimate[field] > getattr(opt.limits, field) for field in studio.RESOURCES):
-                raise ValueError("超过机构授权的单卷范围")
-            estimate["budgetPolicy"] = "integration-limit-v1"
-            job = main.review_job(ident, info["description"], who, opt, cfg, item, estimate, integration=claim)
-        else:
-            job = store.Job(
-                id=ident, tenant=who["tenant"],
-                source="integration", integration_binding_id=scope["id"],
-                name=(info["description"].strip() or Path(sources[0]["name"]).stem)[:150],
-                names=item["names"], folder=item["folder"], state="已入库", ended=time.time(),
-                plan=dict(owner=who["id"], architecture=studio.FLOW, engine="V5.1",
-                          integration=claim, mode="公司接口入库", budget={"hashes": hashes}),
-                config=store.seal(store.Settings()), result={"pages": item["pages"]},
-                summary={"summary": NOTICE},
-            )
+        cfg = studio.compile_plan(cfg, opt)
+        cfg.runtime["modelVersion"] = version
+        cfg.runtime["modelSource"] = model_source
+        main.require_mock_plan(cfg)
+        opt.generalOnly = cfg.runtime["generalOnly"]
+        estimate = intake.preview(cfg, opt, item, who)
+        if estimate["exceeds"]:
+            raise ValueError("材料或模型能力不可用")
+        estimate["budgetPolicy"] = "advisory-v1"
+        job = main.review_job(ident, info["description"], who, opt, cfg, item, estimate, integration=claim)
         try:
             with Session(store.db) as session, session.begin():
                 session.add(job)
-                accounts.note(session, who, "integration.review" if review else "integration.upload", ident)
+                accounts.note(session, who, "integration.review", ident)
         except IntegrityError:
             with Session(store.db) as session:
                 existing = session.get(store.Job, ident)
@@ -107,28 +95,15 @@ def accept(queue, row, info, scope):
     return ident
 
 
-def receipt(ident, info):
-    data = sandbox_manifest(ident, info["created"], info["sources"])
-    report = data["report"]
-    report.update(
-        name="公司报告入库回执",
-        profiles=[],
-        overview=NOTICE,
-        bounds=NOTICE,
-        empty="尚未审查",
-        pageCount=sum(s["pages"] for s in info["sources"]),
-        state="已入库",
-        actions=["请在工作台核对原件。"],
-    )
-    data["display"] = {}
-    data["version"] = hashlib.sha256(json.dumps(report, sort_keys=True).encode()).hexdigest()
-    return data
-
-
 class Integration:
     def __init__(self, root, ips=None, fixtures=None):
         root.mkdir(mode=0o700, exist_ok=True, parents=True)
-        self.secret = secrets.token_bytes(32)
+        self.remote = fixtures is None
+        if self.remote:
+            from ..store import db
+            if db.dialect.name != "postgresql":
+                raise RuntimeError("集成服务只支持 PostgreSQL")
+        self.secret = os.getenv("JWT_SECRET", "").strip().encode() or secrets.token_bytes(32)
         self.app = create_lab(root, {}, self.secret, fixtures=fixtures, ips=ips or clients(), directory=Directory())
         self.store = self.app.state.store
         self.received = {}
@@ -142,6 +117,8 @@ class Integration:
         await self.app(scope, receive, output)
 
     def receive(self, url, headers, body):
+        if self.remote:
+            return sender(self.store, url, headers, body)
         event = json.loads(body)
         self.received[event["task_id"]] = event["event"]
         if len(self.received) > 128:
@@ -150,21 +127,29 @@ class Integration:
 
     def tick(self):
         rows = self.store.read(
-            "SELECT * FROM tasks WHERE sandbox=0 AND status IN ('submitted','processing','running') ORDER BY rowid"
+            "SELECT * FROM tasks WHERE sandbox=0 AND status IN ('submitted','processing','running') ORDER BY updated,id"
         )
         for row in rows:
             try:
                 self.poll(row, json.loads(row["input"]))
             except (ValueError, PermissionError, OSError, RuntimeError, HTTPException) as exc:
                 print("integration:", row["id"], type(exc).__name__, flush=True)
-                self.store.fail(row["id"])
+                from .store import ReportExportError
+                if isinstance(exc, ReportExportError):
+                    self.store.fail(row["id"], reason="主审结果已保存，" + str(exc))
+                else:
+                    self.store.fail(row["id"])
         drain(self.store, self.secret, self.receive, self.app.state.tokens, time.time())
 
     def poll(self, row, info):
+        if not row["internal"] and not info.get("scope"):
+            raise PermissionError("集成任务缺少租户")
         saved = info.get("scope")
         if not saved or saved.get("id") != row["tenant"]:
             raise PermissionError("缺少已登记的租户绑定")
         live = Directory.scope(row["owner"], saved["external"], binding=row["tenant"])
+        if not live["review"]:
+            raise PermissionError("机构审查权限已停用")
         if live["organization"] != saved["organization"]:
             raise PermissionError("集成租户归属变化")
         key = row["id"]
@@ -173,9 +158,6 @@ class Integration:
             self.store.advance(key, "parse", ident)
         else:
             ident = row["internal"]
-        if not saved["review"]:
-            self.store.publish(key, receipt(ident, info), [])
-            return
         with Session(store.db) as s:
             job = s.get(store.Job, ident)
             if not job or job.tenant != saved["organization"] or job.integration_binding_id != row["tenant"]:
@@ -187,6 +169,8 @@ class Integration:
             if finished and not job.result.get("professionalReview"):
                 self.store.fail(key)
                 return
+            from .progress import mirror
+            mirror(self.store, key, job)
             receipts = v4_ledger.journal(s, job)["usage"] if finished else []
             sync_saved(self.store, key, job, workbench.manifest, receipts)
 
@@ -194,7 +178,7 @@ class Integration:
         while True:
             try:
                 await asyncio.to_thread(self.tick)
-            except (SQLAlchemyError, sqlite3.Error) as exc:
+            except (SQLAlchemyError, psycopg2.Error) as exc:
                 print("integration queue unavailable:", type(exc).__name__, flush=True)
             await asyncio.sleep(0.4)
 

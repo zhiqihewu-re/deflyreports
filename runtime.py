@@ -68,6 +68,8 @@ async def lifespan(app):
         accounts.setup(s)
         if not s.scalar(select(accounts.User.id).limit(1)):
             accounts.register(s,'owner',secret('initial'),'local','admin')
+    from backend.integration.company import configure
+    await asyncio.to_thread(configure, store.db)
     ticks=Ticks()
     main.app.state.notification=ticks
     subscription=asyncio.create_task(ticks.listen())

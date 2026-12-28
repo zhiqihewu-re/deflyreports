@@ -11,8 +11,10 @@ def verify_pdf_version(payload, version):
     if not payload.startswith(b"%PDF-") or not payload.rstrip().endswith(b"%%EOF"):
         raise ValueError("PDF 不完整")
     with PDF_LOCK, pdf.open(stream=payload, filetype="pdf") as doc:
-        if len(doc) != 1 or doc.metadata.get("subject") != version:
+        if not len(doc) or doc.metadata.get("subject") != version:
             raise ValueError("PDF 版本不一致")
+        if len(doc) > 1 and doc.metadata.get("producer") != print_report.PAGED_TEMPLATE:
+            raise ValueError("PDF 分页模板不一致")
 
 
 def render(manifest):

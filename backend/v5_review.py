@@ -286,7 +286,7 @@ async def review(result, client, save, write):
                 ):
                     errors.append("未取得用量，保留预留")
                 if state.get("receiptStorageFailed"):
-                    errors.append("回执或附加记录保存异常")
+                    errors.append("未取得用量结算凭据，原答已保留")
                 for k in state.get("missingImages", []):
                     audit["未取到页"].append(
                         dict(页=k, 来源=labels[k], 状态="转图失败", 阶段=role)
@@ -414,10 +414,7 @@ async def review(result, client, save, write):
             f"Q{n}": issue for n, issue in enumerate(reply.get("问题", []), 1)
             if not issue.get("问题描述", "").rstrip().endswith(("。", "！", "？", "!", "?", "."))
         }
-        if (missing_rows or unfinished) and not any(
-            x.get("settlement") == "用量未知" for x in client.requests
-            if x["role"] == "技术" and x["batch"] == i
-        ):
+        if missing_rows or unfinished:
             extra = len(records) + i
             group["补充批次"] = extra
             task = dict(补核算表=missing_rows, 待补问题={k: dict(v) for k, v in unfinished.items()})

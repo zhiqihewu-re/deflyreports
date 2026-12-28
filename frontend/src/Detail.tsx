@@ -78,7 +78,7 @@ function HistoryStatus({ j, a, fs, professional }) {
                 : "未完成阶段及未经确认的意见"}
           </p>
           <p>
-            已返回用量 {j.tokens} 词元 · 估算 {money(j.cost)}
+            已返回用量 {j.tokens} 词元 · 已知费用 {money(j.cost)}{j.events?.some(e => e.usage?.priceUnknown) && " · 部分单价待核"}
           </p>
         </>
       )}
@@ -326,7 +326,7 @@ export function Detail({ id, jobs, initialIndex, professional, prefs }) {
         <div className="panel padded rv-hide">
           <b>{j.events?.at(-1)?.stage || j.state}</b>　
           {professional && (j.events?.at(-1)?.message || "等待执行")} · 已用{" "}
-          {elapsed(j)} · 估算 {money(j.cost)}
+          {elapsed(j)} · 已知费用 {money(j.cost)}{j.events?.some(e => e.usage?.priceUnknown) && " · 部分单价待核"}
         </div>
       )}
       {is51 ? null : v4 ? (
@@ -463,7 +463,7 @@ export function Detail({ id, jobs, initialIndex, professional, prefs }) {
                   : (a.tools?.length || 0) + " 次工具调用"}{" "}
                 ·{" "}
               </span>
-              估算 {money(j.cost)} · {elapsed(j)} · 实际费用以供应商账单为准
+              已知费用 {money(j.cost)}{j.events?.some(e => e.usage?.priceUnknown) && " · 部分单价待核"} · {elapsed(j)} · 实际费用以供应商账单为准
             </div>
             <details
               className={is51 ? "r51-log" : professional ? "" : "for-print"}
@@ -530,17 +530,6 @@ export function Detail({ id, jobs, initialIndex, professional, prefs }) {
           </details>
           <details>
             <summary>本卷方案与授权范围</summary>
-            {v4 && j.studio?.limits && (
-              <p>
-                {j.plan?.estimate?.measurementOnly
-                  ? "隔离模拟参考值"
-                  : j.plan?.estimate?.budgetPolicy
-                    ? "整卷参考值（仅提醒）"
-                    : "整卷授权上限"}
-                　{j.studio.limits.requests} 次 · {j.studio.limits.tokens} Token
-                · {j.studio.limits.seconds} 秒 · {money(j.studio.limits.cost)}
-              </p>
-            )}
             {v4 && j.plan?.estimate?.requestRange && (
               <p>
                 提交前预计 {j.plan.estimate.requestRange.join("–")} 次请求 ·{" "}

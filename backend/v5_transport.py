@@ -221,7 +221,7 @@ def estimate(c, info, pages):
             )
             batches.append(forecast(c, stage, tokens, chunk, number))
         history = rt.get("durations", {}).get(role)
-        if history:
+        if type(history) in (int, float) and 0 < history < float("inf"):
             for row in batches:
                 row["seconds"] = history
         obstacles = list(studio.capability_errors(stage, bool(keys)))
@@ -229,8 +229,6 @@ def estimate(c, info, pages):
             obstacles.append(role + "未确认读图能力")
         (errors if only and role == "通用" else warnings).extend(obstacles)
         checks = [studio.capacity_check(stage, batch) for batch in batches]
-        if any(hard for hard, _ in checks):
-            warnings.append(role + "预计超过本地限制，按实际包校验")
         warnings.extend(
             dict.fromkeys(role + msg for _, alerts in checks for msg in alerts)
         )
@@ -283,7 +281,7 @@ def estimate(c, info, pages):
         groupRange=[0, 0 if only else len(available)],
         requestRange=[minimum["requests"], totals["requests"]],
         reportRange=[0, report_count],
-        costRange=[minimum["cost"], totals["cost"]],
+        costRange=[minimum["cost"], totals["cost"]] if all(row["cost"] > 0 for row in rows) else [],
         timeRange=[wall_seconds(initial, limit), totals["seconds"]],
         exceeds=errors,
         measurementOnly=v4_meter.measuring(c),

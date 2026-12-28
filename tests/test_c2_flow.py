@@ -1,6 +1,7 @@
 """Synthetic responses only. No service, credentials or database required."""
 import asyncio
 import json
+import json
 import unittest
 from types import SimpleNamespace
 
@@ -72,7 +73,7 @@ class Flow(unittest.TestCase):
         self.assertTrue(broken)
         self.assertEqual(reply["问题"][0]["问题项"], "完整")
 
-    def exercise(self, usage=True, fail=False, tiny=False):
+    def exercise(self, usage=True, fail=False, tiny=False, slow=False, price=False):
         stage = studio.initial()["通用"].model_dump()
         stage.update(role="通用", model="fixture", supportsThinking=True,
                      capacityAdvisory=[], jsonMode="configured", imageJson="configured",
@@ -83,10 +84,22 @@ class Flow(unittest.TestCase):
                               key="", url="https://offline.invalid", model="fixture",
                               inputPrice=.7, outputPrice=2.8)
         plan = dict(engine="V5.1", estimate=dict(stages=[], concurrency=1))
+        if tiny:
+            stage.update(contextWindow=1, maxCompletion=1, outputLimit=1)
+            cfg.runtime["limits"] = dict(requests=1, tokens=1, seconds=2700, cost=.000001)
+            plan["estimate"]["stages"] = [dict(role="结论", batches=[
+                dict(batch=1, seconds=2808, requests=1, tokens=999999, cost=12)
+            ])]
+        if price:
+            cfg.inputPrice = cfg.outputPrice = None
+            stage.update(inputPrice=None, outputPrice=None)
         calls = []
 
-        def response(req):
+        async def response(req):
+            if slow:
+                await asyncio.sleep(.03)
             calls.append(req)
+            self.assertNotIn("max_tokens", json.loads(req.content))
             choice = dict(message=dict(content='{"问题":["原答"]}'), finish_reason="stop")
             return httpx.Response(200, json=dict(choices=[choice],
                 usage=dict(prompt_tokens=100, completion_tokens=12) if usage else {}))
@@ -101,17 +114,19 @@ class Flow(unittest.TestCase):
         async def run():
             async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as http:
                 c = Client(http, cfg, plan, [], write, lambda *a: "ticket", settle)
-                if tiny:
-                    with self.assertRaisesRegex(ValueError, "容量"):
-                        await c.call("通用", {}, {})
-                    self.assertFalse(calls)
-                    return
+                if slow:
+                    stage["timeout"] = .01
                 result, partial = await c.call("通用", {}, {})
                 self.assertEqual(result, {"问题": ["原答"]})
                 if fail or not usage:
                     self.assertTrue(c.requests[0]["receiptStorageFailed"])
                     self.assertIn("ticket", c.pending)
                 else:
+                    if price:
+                        self.assertTrue(c.used[0]["priceUnknown"])
+                    if tiny:
+                        self.assertTrue(c.requests[0]["capacityAlerts"])
+                    self.assertFalse(partial)
                     self.assertFalse(c.pending)
                     self.assertEqual((await c.call("通用", {}, {}))[0], result)
                 self.assertEqual(len(calls), 1)
@@ -125,3 +140,21 @@ class Flow(unittest.TestCase):
     def test_cache_and_limit(self):
         self.exercise()
         self.exercise(tiny=True)
+
+    def test_missing_price_keeps_receipt(self):
+        self.exercise(price=True)
+
+    def test_active_response_independent_of_wall_budget(self):
+        self.exercise(slow=True)
+
+    def test_zero_execution_and_fallback(self):
+        from backend import v51_coverage as coverage
+        audit = dict(sections=[dict(section="通用", count=0)], generalOnly=True,
+                     completed=[], requestStates=[], sectionOutputs={}, errors=[],
+                     classificationRequested=False, classificationStatus="")
+        estimate = dict(pages=["1.1"])
+        pages = [dict(file=0, page=1)]
+        self.assertEqual(coverage.execution(audit, pages, estimate)["execution"], "失败")
+        from unittest.mock import patch
+        with patch.object(coverage, "execution", side_effect=ValueError):
+            self.assertEqual(coverage.deliver(dict(professionalReview=audit, pages=pages), estimate)["execution"], "失败")

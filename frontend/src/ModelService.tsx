@@ -208,16 +208,15 @@ export function ModelService({ c, set, endpoint = "review/models" }) {
         <small>
           北京百炼直连使用默认千问和自动或百炼协议时，⑤和分级使用 deepseek-v4.1-flash-1214，
           按每百万输入 2 元、输出 8 元预估。其余阶段沿用下方单价。
-          百炼直连并使用自动或百炼协议时，默认由服务端校验容量。网关和通用协议保留本地限制。
-          各阶段可另设本地上限。输出预留仅用于估算，默认不发送 max_tokens。
+          上下文和输出容量仅作估算参考。系统不发送正文长度限制。
         </small>
       )}
       {c.model !== preset && (
         <>
           <div className="rv-fields">
             {[
-              ["contextWindow", "本地上下文上限"],
-              ["maxCompletion", "本地输出上限（含思考）"],
+              ["contextWindow", "上下文参考值"],
+              ["maxCompletion", "输出参考值（含思考）"],
             ].map(([key, title]) => (
               <label key={key}>
                 {title}（Token）
