@@ -6,6 +6,24 @@ from test_c1_sources import src, citation, date_row, edition, OLD, NEW
 
 
 class StandardIssueTests(unittest.TestCase):
+    def test_drawing_stays_locatable_without_alert_or_standard_count(self):
+        from backend.public_report import standard_issues, version_review
+        from backend.c1_frame import PROJECT_DRAWING
+
+        plan = dict(number="", code="《厂房施工图设计》", result=PROJECT_DRAWING, start="2023-01-01",
+                    end="2023-01-01", dateScope="同页", location=dict(text="1.2"))
+        review = version_review([plan])
+        self.assertEqual(review["groups"][0]["references"][0]["location"]["text"], "1.2")
+        self.assertFalse(review["alerts"] or review["exceptions"] or standard_issues(review))
+        self.assertEqual(review["period"], "")
+        self.assertNotIn("版本适用", review["summary"])
+        self.assertIn("图纸引用 1 处", review["summary"])
+        standard = dict(plan, number="GB/T 100-2026", result="版本适用", start="2026-02-01", end="2026-02-01")
+        review = version_review([plan, standard])
+        self.assertIn("1 项规范，1 处引用", review["summary"])
+        self.assertEqual(review["period"], "2026-02-01")
+        self.assertFalse(standard_issues(review))
+
     def test_group_by_edition_and_preserve_all_locations(self):
         from backend.public_report import version_review, standard_issues
 

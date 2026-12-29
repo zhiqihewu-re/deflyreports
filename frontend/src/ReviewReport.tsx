@@ -123,6 +123,31 @@ function Standards({ report, job, summary }: { report: PublicReview; job?: Publi
   </>;
 }
 
+function checkSummary(row: PublicReview["core"][number], fallback: string) {
+  if (!/^(一致|判定错误|待核实|未列)(?:[，。；：、（(\s]|$)/.test(fallback)) return fallback;
+  const checks = [
+    [row.indicator, "一致", "存在差异", "技术指标错误"],
+    [row.transfer, "一致", "抄录错误", "抄录错误"],
+    [row.compliance, "复算一致", "复算不一致", "复算不一致"],
+    [fallback, "一致", "判定错误", "判定错误"],
+  ];
+  const notes: string[] = [];
+  let matched = false;
+  for (const [value, ok, error, label] of checks) {
+    const status = value?.trim().split(/[，。；：、 ·（(\s]/)[0];
+    if (status === ok) {
+      matched = true;
+    } else if (status === error ||
+        (label === "技术指标错误" && ["指标错误", "填报错误", "不一致"].includes(status)) ||
+        (label === "抄录错误" && ["错录", "不一致", "存在错录"].includes(status))) {
+      notes.push(label);
+    } else if (!["无要求", "无可比原值", "无可比复算值"].includes(status)) {
+      notes.push(value || "待核实");
+    }
+  }
+  return [...new Set(notes)].join("、") || (matched && !row.issues.length ? "核对一致" : fallback);
+}
+
 function Core({ report, job }: { report: PublicReview; job?: PublicTask }) {
   if (!report.core.length) return <p>{report.sections[3].message}</p>;
   return <>
@@ -244,7 +269,7 @@ function ReadingSection({report, index, job,selected}: {selected?:string;report:
       {reading.widths && <colgroup>{reading.widths.map((w,i) => <col key={i} style={{width:w+"%"}} />)}</colgroup>}
       <thead><tr>{[...report.coreColumns,"核对结果"].map(h => <th scope="col" key={h}>{h}</th>)}</tr></thead>
       <tbody>{core.map((row,i) => <tr key={i}>
-        {[row.item,row.reportedRequirement,row.requirement,row.reported,row.recorded,row.recalculated,reading.results[i]]
+        {[row.item,row.reportedRequirement,row.requirement,row.reported,row.recorded,row.recalculated,checkSummary(row, reading.results[i])]
           .map((v,j) => <td key={j} data-label={j===6 ? "核对结果" : report.coreColumns[j]}>
             <div>{v || "—"}
               {j===6 && row.issues.map(id=>{

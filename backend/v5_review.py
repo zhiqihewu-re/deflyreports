@@ -6,7 +6,8 @@ import re
 import time
 from collections import defaultdict
 
-from . import model_dispatch, document_groups
+from . import core_candidates, model_dispatch, document_groups
+from .review_summary import technical_progress
 from .v5_contract import TECH_DIMENSIONS, receipt_shape
 from . import v5_sources as sources
 from .v4_contract import SECTIONS
@@ -453,9 +454,7 @@ async def review(result, client, save, write):
             结束=time.time(),
             状态="已返回" if audit["sectionOutputs"][f"技术-{i}"] else "未完成",
         )
-        sections[2]["progress"] = (
-            f"{sum('结束' in x for x in audit['technicalGroups'])}/{len(records)}"
-        )
+        sections[2]["progress"] = technical_progress(audit["technicalGroups"], len(records))
         save_applicable(reply, [*texts, *products], pages, "试验方法", i)
         save(result)
 
@@ -479,6 +478,24 @@ async def review(result, client, save, write):
         ]
         refs = {}
         comparison = document_groups.comparison_packet(data, refs)
+        # Only prior observations from directly linked items travel with this
+        # report. They remain technical opinions, never new report findings.
+        technical_cards = (c for c in cards if c["section"] == sections[2]["section"])
+        d["technicalIssues"] = model_dispatch.direct_issues(audit, d, technical_cards)
+        if d["technicalIssues"]:
+            comparison["关联技术问题"] = d["technicalIssues"]
+        related = model_dispatch.calculation_issues(audit, cards, d["technicalIssues"], comparison)
+        for calc in comparison["技术复算结果"]:
+            opinions = related.get(calc["复算引用"])
+            if opinions:
+                calc["关联技术意见编号"] = opinions
+        candidate = core_candidates.method_candidates(audit, d)
+        if candidate:
+            comparison.update(candidate)
+            audit.setdefault("methodCandidates", []).append(dict(
+                报告组=i, 来源页=d["pages"],
+                标准号=list(dict.fromkeys(e["标准号"] for e in candidate[core_candidates.FIELD])),
+            ))
         reply = await ask(
             4,
             "核心",
@@ -510,17 +527,22 @@ async def review(result, client, save, write):
         rows = reply["逐项审查"]
         for row in rows:
             row["复算结果"] = document_groups.resolve_calculations(row, refs)
-        audit["coreRows"].extend(dict(x, 报告组=i, 来源页=d["pages"]) for x in rows)
+            saved = dict(row, 报告组=i, 来源页=d["pages"])
+            ids = [k for ref in row.get("复算引用", []) for k in related.get(ref, [])]
+            if ids:
+                saved["关联技术意见"] = sorted(set(ids))
+            audit["coreRows"].append(saved)
         save_applicable(reply, texts, d["pages"], "报告判定", i)
         save(result)
 
     async def conclusion(i, d, summary):
         payload = summary[0] if len(summary) == 1 else summary
         fields = ("检测项目", "子项名称", "报告实测值", "记录原值", "复算结果",
-                  "实测符合性", "单项判定", "错录核对", "明确不符合事实")
+                  "实测符合性", "单项判定", "错录核对", "明确不符合事实",
+                  "正确技术要求", "报告值比较式", "记录及复算比较式", "报告原判定", "复算引用")
         rows = [{k: row[k] for k in fields if row.get(k)}
                 for row in audit["coreRows"] if row["报告组"] == d["batch"]]
-        prior = []
+        prior = list(d.get("technicalIssues", []))
         for card in cards:
             if card["section"] != sections[3]["section"] or card["sourceBatch"] != d["batch"]:
                 continue

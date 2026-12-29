@@ -6,6 +6,8 @@ from copy import deepcopy
 
 from .model_dispatch import ownership, _id
 
+PROJECT_DRAWING = "项目图纸，不作规范版本核查"
+
 
 def _ids(values, label, gaps):
     if not isinstance(values, list):
@@ -35,6 +37,20 @@ def _citation_parts(row):
             all(CODE.fullmatch(norm(k).removesuffix("-")) for k in parts)):
         return [dict(row, 规范编号=k) for k in parts]
     return [row]
+
+
+def _shared_citation(row, groups):
+    """Accept a repeated printed code only at its explicitly named sources."""
+    from .standards import CODE, norm, retrieval_codes
+
+    code = row.get("规范编号")
+    if not _id(code):
+        return False
+    code = norm(code)
+    return (all(role in ("报告", "记录") for role, _ in groups)
+            and CODE.fullmatch(code)
+            and re.search(r"(?<=\d)-\d{4}$", code)
+            and retrieval_codes(row.get("引用原文")) == [code])
 
 
 def _standards(info, owners, gaps):
@@ -78,7 +94,7 @@ def _standards(info, owners, gaps):
         row["用途"] = "、".join(uses)
         pages = _ids(row.get("来源页"), label + " 来源页", gaps)
         groups = {owners.get(p) for p in pages}
-        if not pages or len(groups) != 1 or None in groups:
+        if not pages or None in groups or (len(groups) > 1 and not _shared_citation(row, groups)):
             kept.append(row)
             gaps.append(label + " 来源页缺失、无效或跨组")
             continue
@@ -96,7 +112,9 @@ def _standards(info, owners, gaps):
         if not _id(text):
             gaps.append(label + " 编号与题名均缺失")
             continue
-        index[key] = (groups.pop(), [p.get("规范编号") or text for p in parts])
+        # resolve() already partitions rows by source document and date.
+        # Keep the receipt ID intact, and bind it only in explicitly cited groups.
+        index[key] = (groups, [p.get("规范编号") or text for p in parts])
     info["规范号"] = kept
     return index
 
@@ -110,7 +128,7 @@ def _resolve(row, owner, index, gaps):
     ids = _ids(row.get(source), label, gaps)
     row[target] = []
     for key in ids:
-        if key not in index or index[key][0] != owner:
+        if key not in index or owner not in index[key][0]:
             gaps.append(f"{label} 无效或跨组 {key}")
             continue
         _, texts = index[key]

@@ -1,6 +1,6 @@
 """V5 packet sizing and format recovery. Request settlement stays in the shared client."""
 
-from . import studio, v4_meter, v5_contract as contract
+from . import core_candidates, studio, v4_meter, v5_contract as contract
 from .agents import compact
 
 
@@ -11,7 +11,8 @@ def packet(stage, data, labels, sizes, urls=None):
         "通用": set(),
         "框架": set(),
         "技术": {"审查资料", "补充任务", "记录试验参数", "方法规范", "产品规范"},
-        "核心": {"审查资料", "技术复算结果", "技术核算说明", "记录来源", "报告核心数据", "核算结果", "支撑资料", "用途未确定的关联资料", "关联说明", "判定资料"},
+        "核心": {"审查资料", "技术复算结果", "技术核算说明", "记录来源", "报告核心数据", "核算结果", "支撑资料", "用途未确定的关联资料", "关联说明", "判定资料",
+               "关联技术问题", core_candidates.FIELD},
         "结论": {"报告总结论", "逐项审查", "已发现问题"},
         "分级": {"问题"},
     }

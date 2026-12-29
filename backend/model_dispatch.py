@@ -289,6 +289,78 @@ def _document_index(rec, reports):
     return scoped, info, pages, targets
 
 
+def _qualified_refs(raw, owner):
+    """Accept only explicit document/page addresses; don't scan readings for page numbers."""
+    locations = raw.get("原件位置")
+    if not _id(owner) or not isinstance(locations, list):
+        return []
+    refs = []
+    for location in locations:
+        match = isinstance(location, str) and re.match(
+            re.escape(owner) + r"\s+(\d+\.\d+)(?=\s|$)", location)
+        if not match:
+            return []
+        refs.append(match[1])
+    return list(dict.fromkeys(refs))
+
+
+def direct_issues(audit, report, cards):
+    """Limit prior technical observations to addressed items on this report's records."""
+    owners = {}
+    for (batch, purpose, _), route in report["routes"].items():
+        if purpose != "直接记录":
+            continue
+        rec = audit["modelRouting"]["records"][batch - 1]
+        owner = route["relation"].get("来源文书ID")
+        sent = set(_sent_pages(audit["requestStates"], batch, rec))
+        for param in rec["params"]:
+            if param.get("文书ID") != owner:
+                continue
+            for item in param["试验项目"]:
+                key = item.get("项目ID")
+                if _id(key) and (batch, key) in report["issueKeys"] and (
+                    route["whole"] or key in route["selected"]
+                ):
+                    owners[batch, key] = (item.get("项目名称"), sent.intersection(param["所属页"]), owner)
+
+    evidence = []
+    for card in cards:
+        raw = card["original"]
+        key = raw.get("项目ID")
+        batch = card["sourceBatch"]
+        if not _id(key) or (batch, key) not in owners:
+            continue
+        name, pages, owner = owners[batch, key]
+        refs = card["refs"] or _qualified_refs(raw, owner)
+        if not refs or not pages.issuperset(refs):
+            continue
+        evidence.append(dict(编号=card["opinionId"], 检测项目=name, 来源页=refs, 问题描述=card["detail"]))
+    return sorted(evidence, key=lambda row: row["编号"])
+
+
+def calculation_issues(audit, cards, issues, comparison):
+    """Link a cited calculation to existing observations. Never infer a verdict."""
+    if not issues:
+        return {}
+    records = audit["modelRouting"]["records"]
+    admitted = {x["编号"]: x["来源页"] for x in issues}
+    by_item = defaultdict(list)
+    for card in cards:
+        if card["opinionId"] in admitted:
+            rec = records[card["sourceBatch"] - 1]
+            by_item[rec["id"], card["original"]["项目ID"]].append(card["opinionId"])
+
+    links = {}
+    for row in comparison["技术复算结果"]:
+        key = row["记录组"], row.get("项目ID")
+        pages = row["来源页"]
+        links[row["复算引用"]] = [
+            number for number in by_item.get(key, ())
+            if set(admitted[number]).issubset(pages)
+        ]
+    return links
+
+
 def payload(audit, d):
     plan = audit["modelRouting"]
     links = {"direct": [], "support": [], "uncertain": []}

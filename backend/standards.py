@@ -9,8 +9,13 @@ from psycopg2.extras import RealDictCursor
 from .config import env, BGE, MIL, host_url
 
 DASH = str.maketrans({ch: "-" for ch in "—－–−﹣‐‑"})
+# Some regional standards separate the jurisdiction/type and sequence with
+# another hyphen. Keep that separator in the catalog key, not in the year.
+_LOCAL_PREFIX = r"DB[A-Z]{0,3}\d{2,3}/[A-Z]{1,6}\s*-"
+_CODE_PREFIX = r"(?:[A-Z]{2,6}\d{0,2}|[QT])(?:/[A-Z]{1,6})?"
 CODE = re.compile(
-    r"(?<![A-Za-z])((?:[A-Z]{2,6}\d{0,2}|[QT])(?:/[A-Z]{1,6})?\s*[A-Z]?\s*\d{1,7}(?:\.\d+)*(?:-\d{4}(?!\d))?)",
+    rf"(?<![A-Za-z])((?:{_LOCAL_PREFIX}|{_CODE_PREFIX})"
+    r"\s*[A-Z]?\s*\d{1,7}(?:\.\d+)*(?:-\d{4}(?!\d))?)",
     re.I,
 )
 
@@ -30,7 +35,8 @@ def codes(s):
 # Retrieval only. The version audit still sees original citations, including
 # incomplete, unregistered and incorrectly written editions.
 _REF = re.compile(
-    r"(?<![A-Za-z0-9/])(?P<prefix>(?:[A-Za-z]{2,6}\d{0,2}|[QTqt])(?:/[A-Za-z]{1,12})?)"
+    rf"(?<![A-Za-z0-9/])(?P<prefix>(?i:{_LOCAL_PREFIX})|"
+    r"(?:[A-Za-z]{2,6}\d{0,2}|[QTqt])(?:/[A-Za-z]{1,12})?)"
     r"\s*(?:[A-Za-z]\s*)?\d{1,7}(?:\.\d+)*(?P<year>-\d{4})?(?![A-Za-z0-9]|[.-]\d)"
 )
 
@@ -179,8 +185,11 @@ def histories(codes, *, deadline=None):
 
 
 def version(code, day):
-    base = re.sub("-[0-9]{4}$", "", norm(code))
-    candidates = [r for r in search(base) if norm(r["std_code"]).split("-")[0] == base]
+    def family(raw):
+        return re.sub(r"(?<=\d)-[0-9]{4}$", "", norm(raw))
+
+    base = family(code)
+    candidates = [r for r in search(base) if family(r["std_code"]) == base]
     match = next((r for r in candidates if norm(r["std_code"]) == norm(code)), {})
     active = max(
         (
@@ -192,7 +201,7 @@ def version(code, day):
         default={},
     )
     status = "未收录"
-    if "-" not in code:
+    if base == norm(code):
         status = "缺年份"
     elif match:
         if not day or not match["implement_date"]:

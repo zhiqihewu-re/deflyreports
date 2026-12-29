@@ -54,6 +54,49 @@ def audit(plan, *results):
 
 
 class Routing(unittest.TestCase):
+    def test_only_technical_findings_addressed_to_the_direct_item_reach_its_report(self):
+        plan, docs, _ = route(frame(relation("a"), relation("b", purpose="支撑记录")))
+        state = audit(plan)
+
+        def finding(number, project, refs, batch=1):
+            return dict(opinionId=number, original={"项目ID": project}, refs=refs,
+                        sourceBatch=batch, detail="核查试验方法与报告项目是否对应")
+
+        cards = [finding("A", "a", ["2.1"]), finding("B", "b", ["2.1"]),
+                 finding("C", "a", ["1.2"]), finding("D", "a", []),
+                 finding("E", "a", ["2.1"], 2), finding("F", "", ["2.1"])]
+        evidence = routing.direct_issues(state, docs[0], cards)
+        self.assertEqual([item["编号"] for item in evidence], ["A"])
+        self.assertEqual(routing.direct_issues(state, docs[1], cards), [])
+        for ref in ("1.1 试验", "DOC-Z 1.1 表内", "DOC-Z 2.1 测次"):
+            with self.subTest(ref=ref):
+                cards[3]["original"]["原件位置"] = [ref]
+                self.assertEqual(routing.direct_issues(state, docs[0], [cards[3]]), [])
+        state["requestStates"][1]["images"] = []
+        self.assertEqual(routing.direct_issues(state, docs[0], cards), [])
+
+    def test_document_prefix_requires_explicit_page_and_owner(self):
+        issue = dict(原件位置=["REC-X 2.1 核算栏", "REC-X 2.2 续表"])
+        self.assertEqual(routing._qualified_refs(issue, "REC-X"), ["2.1", "2.2"])
+        self.assertFalse(routing._qualified_refs(issue, "REC"))
+        self.assertFalse(routing._qualified_refs(issue, ""))
+        issue["原件位置"].append("OTHER 2.1")
+        self.assertFalse(routing._qualified_refs(issue, "REC-X"))
+
+    def test_technical_links_require_a_cited_result_from_same_record_group_and_project(self):
+        state = dict(modelRouting={"records": [{"id": "G1"}, {"id": "G2"}]})
+        cards = [dict(opinionId="K", sourceBatch=1, original={"项目ID": "p"}, refs=[])]
+        data = dict(技术复算结果=[
+            dict(记录组=group, 项目ID=project, 来源页=pages, 复算引用=ref)
+            for ref, group, project, pages in [
+                ("C1", "G1", "p", ["2.1"]), ("C2", "G1", "p", ["2.2"]),
+                ("C3", "G2", "p", ["2.1"]), ("C4", "G1", "other", ["2.1"]),
+            ]
+        ])
+        links = routing.calculation_issues(state, cards, [{"编号": "K", "来源页": ["2.1"]}], data)
+        self.assertEqual({key: value for key, value in links.items() if value}, {"C1": ["K"]})
+        self.assertEqual(routing.calculation_issues(state, cards, [], data), {})
+
     def test_position_prose(self):
         self.assertFalse(routing.outside("页ID 1.2，实测 5.5 MPa", ["1.2"]))
         self.assertTrue(routing.outside("记录1.2 / 2.1：实测", ["1.2"]))

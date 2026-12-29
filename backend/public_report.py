@@ -6,6 +6,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from . import display, review_summary
+from .c1_frame import PROJECT_DRAWING
 
 GRADES = ("虚假", "不实", "不规范", "其他", "未分类")
 GRADE_LABELS = {"虚假": "虚假风险", "不实": "不实风险", "不规范": "不规范行为", "其他": "其他", "未分类": "未分类"}
@@ -218,7 +219,7 @@ def standard_issues(versions):
 
 
 def is_standard_alert(ref):
-    return ref["result"] not in ("版本适用", "厂家材料单独核查")
+    return ref["result"] not in ("版本适用", "厂家材料单独核查", PROJECT_DRAWING)
 
 
 def technical_detail(audit):
@@ -270,20 +271,24 @@ def version_review(citations):
             group["results"].append(row["result"])
     def period(start, end):
         return start if start == end else f"{start} 至 {end}"
-    times = [r for r in citations if r["start"] and r["end"]]
+    standards = [r for r in citations if r["result"] != PROJECT_DRAWING]
+    times = [r for r in standards if r["start"] and r["end"]]
     # Project dates can be outside the document period. Never present their union
     # as the test window for every standard.
     common = [r for r in times if r["dateScope"] in ("同页", "同一文书", "同卷试验范围", "同一报告组")]
     span = period(min(r["start"] for r in common), max(r["end"] for r in common)) if common else ""
     for row in citations:
         row["period"] = period(row["start"], row["end"])
-    counts = Counter(r["result"] for r in citations)
+    counts = Counter(r["result"] for r in standards)
     results = "，".join(f"{v} 处{k}" for k, v in counts.items())
-    summary = f"共涉及 {len(groups)} 项规范，{len(citations)} 处引用。{results}。"
+    count = sum(any(r != PROJECT_DRAWING for r in g["results"]) for g in groups.values())
+    summary = f"共涉及 {count} 项规范，{len(standards)} 处引用。{results}。" if count else ""
+    if len(standards) < len(citations):
+        summary += f"项目图纸引用 {len(citations) - len(standards)} 处，需对照设计文件，不作规范版本核查。"
     exceptions = []
     for g in groups.values():
         for result in g["results"]:
-            if result == "版本适用":
+            if result in ("版本适用", PROJECT_DRAWING):
                 continue
             refs = [r for r in g["references"] if r["result"] == result]
             if result in ("试验时已被替代", "试验时尚未实施", "跨实施日，项目日期未确定"):
@@ -335,6 +340,41 @@ def three_sections(report):
         dict(id="conclusion", title="三、审查结论",
              text="\n".join([*conclusions, *report["actions"]])),
     ]
+
+
+def scope_notice(status, audit, location):
+    """Describe missing checks without turning execution gaps into findings."""
+    # The reading text participates in the signed publication. Keep old versions stable.
+    if status.get("deliveryRevision") != review_summary.SCOPE_REVISION:
+        return ""
+    stages = display.rows(status.get("sections"))
+    notes = []
+    for ref in display.rows(audit.get("methodCandidates")):
+        codes = "、".join(ref["标准号"])
+        notes.append(f"第{ref['报告组']}组报告未取得明确判定依据，{codes}仅作检测依据参考。"
+                     "请核对委托范围和条文适用条件后再采用限值。")
+    if len(stages) > 1 and (stages[1].get("gaps") or stages[1].get("state") in ("未完成", "部分完成")):
+        notes.append("部分规范引用尚未核实，请查看标准规范审查。")
+    if len(stages) > 2 and stages[2].get("state") in ("未完成", "部分完成"):
+        groups = display.rows(audit.get("technicalGroups"))
+        missing = [g for g in groups if g.get("状态") == "未完成" and isinstance(g.get("组"), int)]
+        if missing and stages[2].get("progress"):
+            notes.append(SECTIONS[2] + stages[2]["progress"] + "。")
+            for group in missing[:3]:
+                links = location("", group.get("页"))["links"]
+                pages = "、".join(
+                    f"文件 {doc} 第 {page} 页"
+                    for doc, page in (link["ref"].split(".")[:2] for link in links)
+                )
+                where = f"（{pages}）" if pages else ""
+                notes.append(f"第 {group['组']} 组{where}未取得回执，请人工复核原始记录。")
+            if len(missing) > 3:
+                notes.append("其余未返回的记录组详见" + SECTIONS[2] + "。")
+        else:
+            notes.append(SECTIONS[2] + "有未完成项，请核对相应记录。")
+    elif status.get("execution") == "部分完成":
+        notes.append("部分范围未完成审查，请核对各板块的审查范围。")
+    return "".join(notes)
 
 
 def project(job, view):
@@ -459,11 +499,19 @@ def project(job, view):
     for issue in issues:
         if issue["section"] == 4:
             transfers.setdefault((issue["detail"], issue["basis"], issue["location"]["text"]), []).append(issue["key"])
+    technical = {issue["key"] for issue in issues if issue["section"] == 3}
+    linked_items = []
     core = []
     for entry in view["core"]:
         row = entry["row"]
         links = []
         if complete:
+            # An explicit calculation reference identifies the source project,
+            # not an additional core error or a change to the original verdict.
+            related = [key for key in row.get("关联技术意见", []) if key in technical]
+            if related:
+                links.extend(related)
+                linked_items.append(text(row.get("检测项目")))
             for problem in display.rows(row.get("传递问题")):
                 identity = tuple(verbatim(problem.get(k)) for k in ("问题描述", "依据", "原件位置"))
                 match = transfers.get(identity, [])
@@ -479,7 +527,7 @@ def project(job, view):
             requirement=text(row.get("正确技术要求")),
             reported=text(row.get("报告实测值")),
             recorded=verbatim(row.get("记录原值")), recalculated=verbatim(row.get("复算结果")),
-            **({"original": {k: v for k, v in row.items() if k not in ("来源页", "报告组")}} if complete else {}),
+            **({"original": {k: v for k, v in row.items() if k not in ("来源页", "报告组", "关联技术意见")}} if complete else {}),
             indicator=" · ".join(unique(prose(row.get(k)) for k in ("指标填报", "指标比较"))),
             compliance=" · ".join(filter(None, [
                 prose(row.get("实测符合性")),
@@ -698,9 +746,15 @@ def project(job, view):
                                       + versions["summary"] + "\n".join(versions["exceptions"]))
         elif not view["generalOnly"] and not any(i["section"] == 2 for i in issues):
             sections[1]["message"] = "未取得逐项规范核查记录。"
+        scope_note = "" if reading["historical"] or view["generalOnly"] else scope_notice(status, audit, location)
+        if (linked_items and not reading["historical"] and not view["generalOnly"]
+                and status.get("deliveryRevision") == review_summary.SCOPE_REVISION):
+            items = unique(linked_items)
+            names = "、".join(items[:3]) + ("等" if len(items) > 3 else "")
+            scope_note += f"{names}有相关技术意见，请结合核心数据表的关联问题复核总结论。"
         reading["notice"] = ("历史版本，仅供查阅。" if reading["historical"] else
-                             "本次仅开展通用审查。" if view["generalOnly"] else
-                             "")
+                             "本次仅开展通用审查。" if view["generalOnly"] else scope_note)
+        bounds += scope_note
     ended = getattr(job, "ended", None)
     report = dict(
         name=job.name, state=job.state, generalOnly=view["generalOnly"],

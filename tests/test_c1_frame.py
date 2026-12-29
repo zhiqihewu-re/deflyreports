@@ -121,6 +121,32 @@ class FrameTests(unittest.TestCase):
         self.assertEqual([x["引用规范"] for x in items], [["GB 2"], []])
         self.assertIn("重复", str(gaps))
 
+    def test_shared_printed_code_binds_only_explicit_source_groups(self):
+        raw = frame()
+        entry = raw["规范信息"]["规范号"][1]
+        entry.update(来源页=["1.1", "2.2"], 引用原文="《试验方法》GB 200—2010")
+        raw["报告核心数据"][0]["判定依据引用ID"] = ["B"]
+        copy, gaps = normalize(raw)
+        self.assertFalse(gaps)
+        self.assertEqual(copy["报告核心数据"][0]["判定依据"], ["GB 200-2010"])
+        self.assertEqual(copy["记录试验参数"][0]["试验项目"][0]["引用规范"], ["GB 200-2010"])
+        self.assertEqual(copy["规范信息"]["规范号"][1]["来源页"], ["1.1", "2.2"])
+        raw["报告核心数据"][0]["报告组"] = "S"
+        copy, gaps = normalize(raw)
+        self.assertTrue(gaps)
+        self.assertEqual(copy["报告核心数据"][0]["判定依据"], [])
+
+    def test_shared_sources_reject_mixed_codes_or_invalid_evidence(self):
+        for quote, pages in (("GB 200-2010、GB 300-2016", ["1.1", "2.1"]),
+                             ("GB 200-2010", ["1.1", "4.1"]),
+                             ("GB 200-2010", ["2.1", "5.1"]),
+                             ("GB 200", ["1.1", "2.1"])):
+            f = frame()
+            f["规范信息"]["规范号"][1].update(来源页=pages, 引用原文=quote)
+            copy, gaps = normalize(f)
+            self.assertTrue(gaps)
+            self.assertEqual(copy["记录试验参数"][0]["试验项目"][0]["引用规范"], [])
+
     def test_legacy_reference_fields_survive(self):
         f = frame(dict(报告组="R", 用途="直接记录", 说明="", 相关项目ID=[], 依据页=["2.1"]))
         f["报告核心数据"][0].pop("判定依据引用ID")

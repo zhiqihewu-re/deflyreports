@@ -200,7 +200,10 @@ def comparison_packet(data, refs=None):
             if row.get("复算结果"):
                 ref = f"C{len(refs) + 1}"
                 refs[ref] = row["复算结果"]
-                final.append(dict(identity, 行号=number, 复算引用=ref, 复算结果=refs[ref]))
+                final.append(dict(
+                    identity, 行号=number, 复算引用=ref, 复算结果=refs[ref],
+                    同行记录=dict(记录表原值=row.get("记录表原值", ""), 核算说明=row.get("核算说明", "")),
+                ))
         return dict(核算结果=raw, 技术复算结果=final, 技术核算说明=notes)
 
     result = dict(data, **split(data["核算结果"]))

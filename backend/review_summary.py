@@ -1,15 +1,23 @@
 """Read-only summaries. Never choose an edition, infer ownership, or change a finding."""
 
 from collections import defaultdict
+from .c1_frame import PROJECT_DRAWING
 
 DATE_STATUS = "实施日期或试验日期未取得"
 RECEIVED = {"已返回", "复用回执"}
+SCOPE_REVISION = 264
 STAGES = ("通用", "框架", "技术", "核心", "结论")
 FULL_RECEIPTS = ("V5.1.10-C2", "V5.1.11-DocumentGroups", "V5.1.12-ReviewEvidence", "V5.1.13-DirectRecords", "V5.1.14-SourceRefs")
 
 
 def rows(value):
     return [x for x in value if isinstance(x, dict)] if isinstance(value, list) else []
+
+
+def technical_progress(groups, total):
+    """Count primary group replies, not finished tasks or supplementary calls."""
+    returned = sum(g.get("状态") == "已返回" for g in groups)
+    return f"已返回 {returned}/{total} 组"
 
 
 def result_notice(audit, count):
@@ -141,13 +149,16 @@ def _standards(audit):
     groups = {}
     pending = {}
     replace = set()
-    passed = total = 0
+    passed = total = drawings = 0
     for row in rows(audit.get("standardRows")):
         code = str(row.get("规范编号") or "").strip()
         batch = str(row.get("批次") or "")
         pages = row.get("来源页") or []
         origin = "、".join(map(str, pages)) if isinstance(pages, list) else str(pages)
         status = row.get("核查结果")
+        if status == PROJECT_DRAWING:
+            drawings += 1
+            continue
         group = parent.get(batch, batch)
         evidence = "、".join(dates.get(group, {}))
         label = batch or origin or "范围未记录"
@@ -183,6 +194,8 @@ def _standards(audit):
         if total
         else "未取得规范核查明细。"
     )
+    if drawings:
+        text = (text if total else "") + f"项目图纸引用 {drawings} 处，需对照设计文件，不作规范版本核查。"
     return dict(
         text=text,
         count=count,
@@ -223,7 +236,7 @@ def _overview(status, summary, replace):
 
 def overview_status(audit):
     status = audit.get("coverage") or {}
-    if status.get("deliveryRevision") in (262, 263):
+    if status.get("deliveryRevision") in (262, 263, SCOPE_REVISION):
         return status
     if not (audit.get("modelRouting") or status.get("dispatch")):
         return status
@@ -232,6 +245,10 @@ def overview_status(audit):
 
 def new_coverage(out, audit):
     summary, replace = _standards(audit)
+    groups = rows(audit.get("technicalGroups"))
+    total = len(out["dispatch"]["records"])
+    if groups and total:
+        out["sections"][2]["progress"] = technical_progress(groups, total)
     return dict(
-        _overview(out, summary, replace), deliveryRevision=263, standardSummary=summary
+        _overview(out, summary, replace), deliveryRevision=SCOPE_REVISION, standardSummary=summary
     )

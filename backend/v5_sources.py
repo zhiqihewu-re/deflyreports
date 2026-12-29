@@ -13,6 +13,7 @@ from bs4 import BeautifulSoup
 from sqlalchemy import func, select
 
 from . import standards, source_links
+from .c1_frame import PROJECT_DRAWING
 from .documents import grid
 from .library import Block, Doc
 from .store import Session, db
@@ -26,7 +27,7 @@ from .v5_method_sources import terms as method_terms
 
 
 def family(code):
-    return re.sub(r"-\d{4}$", "", standards.norm(code))
+    return re.sub(r"(?<=\d)-\d{4}$", "", standards.norm(code))
 
 
 def iso(value):
@@ -903,7 +904,7 @@ def _window(code, entries, evidence):
         elif (until and lo < until <= hi) or (since and lo < since <= hi):
             status = "跨实施日，项目日期未确定"
         elif not entry:
-            status = "目录未收录或版本不唯一"
+            status = "目录未收录原引版本"
         elif not since:
             status = "规范实施日期待核实"
         elif hi < since:
@@ -927,6 +928,8 @@ def _named_edition(titles, code, title, evidence):
             candidates.append((candidate, entries))
         elif status not in ("试验时尚未实施", "试验时已被替代"):
             return "", [], "同名候选试验期不明确"
+    if not candidates:
+        return "", [], "未找到覆盖试验期的同名版本"
     if len(candidates) != 1:
         return "", [], "试验期同名候选未唯一确定"
     return (*candidates[0], "")
@@ -946,6 +949,15 @@ def _resolve_row(ref, entries, evidence, titles, available):
     known = standards.title_key(entry.get("std_name"))
     conflict = bool(title and known and title != known)
     target, source, warning = "", "", ""
+    # A project drawing is still a decision reference, but has no standard
+    # edition to look up. Keep its page and title visible for document review.
+    if (not code and title.endswith(("设计图纸", "施工图纸", "施工图设计", "施工图", "设计图"))
+            and not re.search("标准|规范|规程|图集|导则", title)
+            and not standards.retrieval_codes(ref["引用原文"])):
+        return dict(ref, 题名核对=title_state, 编号版本核查="不适用", 检索适用规范号="",
+                    核查结果=PROJECT_DRAWING, 确认状态="项目依据需对照设计文件", 候选说明="",
+                    目录题名="", 题名候选="", 候选来源="", 实施日期="", 替代日期="",
+                    检索实施日期="", 现行状态="不适用", 日期依据="")
     if not available:
         status = "查库失败"
     elif conflict:
@@ -953,7 +965,7 @@ def _resolve_row(ref, entries, evidence, titles, available):
     elif status == "符合":
         target, source = code, "原引版本"
     elif status in ("未写版本年份", "试验时尚未实施", "试验时已被替代") or (
-        title and status == "目录未收录或版本不唯一"
+        title and status == "目录未收录原引版本"
     ):
         candidate = _edition(code, entries, evidence)
         if candidate:
@@ -963,7 +975,7 @@ def _resolve_row(ref, entries, evidence, titles, available):
                 source = "同号历版" if family(code) == family(target) else "明确替代关系"
     title_candidate = ""
     if available and not target and title and (evidence or conflict) and status in (
-        "编号与题名不符", "目录未收录或版本不唯一", "未写版本年份", "编号无法解析"
+        "编号与题名不符", "目录未收录原引版本", "未写版本年份", "编号无法解析"
     ):
         target, entries, warning = _named_edition(titles, code, title, evidence)
         title_candidate = target
@@ -1084,7 +1096,7 @@ def resolve(info, batches):
                 row["按项目拆分"] = True
             row["日期线索"] = [v for p, v in clues.get(group, []) if p in ref["来源页"]]
             rows.append(row)
-            if row["核查结果"] not in ("符合", "厂家材料单独核查"):
+            if row["核查结果"] not in ("符合", "厂家材料单独核查", PROJECT_DRAWING):
                 reason = " · ".join(filter(None, [code + " " + row["核查结果"], row["候选说明"]]))
                 gaps.append(" · ".join([group, "、".join(row["来源页"]), reason]))
     return rows, issues, list(dict.fromkeys(gaps))

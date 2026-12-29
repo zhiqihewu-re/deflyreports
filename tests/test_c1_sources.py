@@ -114,6 +114,66 @@ class C1Sources(unittest.TestCase):
         self.assertEqual(item["_editionNotes"][OLD][0]["引用ID"], "t")
         self.assertFalse(self.trial(rows, OLD, 规范引用ID=[])[0]["_editionNotes"])
 
+    def test_local_number_keeps_regional_separator_in_audit_and_lookup(self):
+        key = "DBJ42/T-025"
+        code = key + "-2022"
+        raw = "DBJ42/T－025—2022"
+        self.history[key] = [edition(code, "2022-05-01")]
+        ref = citation(raw, 引用ID="ref")
+        rows, _, gaps = self.resolve([ref], [date_row("2025-01-01")])
+        self.assertFalse(gaps)
+        self.assertEqual(rows[0]["原编号"], raw)
+        self.assertEqual(rows[0]["检索适用规范号"], code)
+        self.assertEqual(catalog.retrieval_codes(raw, prose=True), [code])
+        self.assertEqual(catalog.codes(raw), [code])
+        with patch.object(catalog, "search", return_value=self.history[key]) as find:
+            self.assertEqual(catalog.version(raw, "2025-01-01")["state"], "日期匹配")
+            find.assert_called_once_with(key)
+            self.assertEqual(catalog.version(key, "2025-01-01")["state"], "缺年份")
+        self.assertFalse(catalog.CODE.fullmatch("GB/T-205-2022"))
+        self.assertFalse(catalog.CODE.fullmatch("DB31/T--105-2022"))
+        self.assertFalse(catalog.CODE.fullmatch("DB31/T-105-22"))
+        self.assertEqual(src.family("DB42/T-1056"), "DB42/T-1056")
+        self.assertEqual(src.family("DB42/T-1056-2024"), "DB42/T-1056")
+
+    def test_project_drawing_is_retained_without_guessing_an_edition(self):
+        for title in ("《河道工程防护段设计图纸》", "某站主体施工图设计"):
+            ref = citation("", title=title, 引用ID="plan", 用途="判定")
+            rows, issues, gaps = self.resolve([ref], [date_row("2025-06-01")])
+            self.assertFalse(issues or gaps)
+            self.assertEqual(rows[0]["题名"], title)
+            self.assertEqual(rows[0]["来源页"], ["1.1"])
+            self.assertIn("项目图纸", rows[0]["核查结果"])
+            self.assertFalse(rows[0]["检索适用规范号"])
+        self.titles.assert_not_called()
+
+    def test_title_only_standard_or_unverified_drawing_is_still_audited(self):
+        for ref in (citation("", title="道路设计图集", 引用ID="x"),
+                    dict(citation("", title="施工图设计", 引用ID="x"), 引用原文="未列题名"),
+                    citation("GB200-2018", title="站点设计图纸", 引用ID="x")):
+            rows, _, gaps = self.resolve([ref], [date_row("2025-06-01")])
+            self.assertTrue(gaps)
+            self.assertNotIn("项目图纸", rows[0]["核查结果"])
+
+    def test_missing_original_edition_never_uses_a_future_version(self):
+        self.history["GB100"] = [edition(NEW, "2026-06-01", previous=OLD)]
+        self.titles.return_value = [NEW], self.history
+        rows, _, gaps = self.resolve([citation(OLD)], [date_row("2026-05-31")])
+        self.assertIn("目录未收录原引版本", str(gaps))
+        self.assertIn("未找到覆盖试验期的同名版本", rows[0]["候选说明"])
+        self.assertEqual(rows[0]["检索适用规范号"], "")
+        self.assertEqual(rows[0]["规范编号"], OLD)
+
+    def test_shared_id_audits_versions_against_each_local_period(self):
+        ref = citation(OLD, 引用ID="r", page="1.1")
+        ref["来源页"].append("2.1")
+        rows, _, gaps = self.resolve([ref], [date_row("2026-05-31"),
+                                            date_row("2026-06-02", page="2.1")])
+        self.assertEqual([r["来源页"] for r in rows], [["1.1"], ["2.1"]])
+        self.assertEqual([r["检索适用规范号"] for r in rows], [OLD, NEW])
+        self.assertEqual(len(gaps), 1)
+        self.assertIn("试验时已被替代", gaps[0])
+
     def test_unknown_or_non_test_event_not_promoted(self):
         for label in ["委托日期", "收样", "校准", "签发日期", "受理日期", "标定"]:
             dates = [date_row("2026-04-01", label=label), date_row("2026-04-20", "未确认")]
